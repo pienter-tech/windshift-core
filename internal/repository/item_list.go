@@ -13,6 +13,7 @@ import (
 
 	"windshift/internal/cql"
 	"windshift/internal/database"
+	"windshift/internal/itemorder"
 	"windshift/internal/models"
 	"windshift/internal/search"
 )
@@ -44,11 +45,15 @@ func parseDBTime(s string) (time.Time, bool) {
 
 // ItemListParams contains parameters for listing items
 type ItemListParams struct {
-	WorkspaceIDs     []int
-	Filters          ItemFilters
-	Pagination       PaginationParams
-	SortBy           string
-	SortAsc          bool
+	WorkspaceIDs []int
+	Filters      ItemFilters
+	Pagination   PaginationParams
+	SortBy       string
+	SortAsc      bool
+	// SortTerms is an ordered multi-key sort resolved from a collection default.
+	// It takes precedence over SortBy/SortAsc. An empty vector keeps the native
+	// order and is the only cursor-eligible order.
+	SortTerms        itemorder.Sort
 	OmitDescriptions bool
 }
 
@@ -190,7 +195,7 @@ var systemFieldSortColumns = map[string]string{
 	"key":            "i.workspace_item_number",
 	"title":          "i.title",
 	"status":         "i.status_id",
-	"priority":       "i.priority_id",
+	"priority":       "pri.sort_order", // urgency; buildOrderByClause inverts the direction
 	"assignee":       "i.assignee_id",
 	"team":           "i.team_id",
 	"milestone":      "(SELECT MIN(milestone_id) FROM item_milestones WHERE item_id = i.id)",
@@ -275,6 +280,7 @@ func itemListSelectClause(omitDescriptions bool) string {
 		st.name as status_name, COALESCE(st.builtin_key, '') as status_builtin_key, sc.color as status_color,
 		pri.name as priority_name, COALESCE(pri.builtin_key, '') as priority_builtin_key, pri.icon as priority_icon, pri.color as priority_color,
 		COALESCE(%s, i.created_at) as status_since,
+		COALESCE(sc.is_completed, FALSE) as status_is_completed,
 		i.team_id, i.incident_id, team.name as team_name, team.color as team_color, team.avatar_url as team_avatar
 	`, descriptionExpr, cql.CurrentStatusTransitionAtExpr(""))
 }
@@ -320,7 +326,7 @@ func (r *ItemRepository) FindAllWithDetailsPageContext(ctx context.Context, para
 		if err != nil {
 			return ItemListPage{}, fmt.Errorf("failed to count items: %w", err)
 		}
-	} else if err := r.db.QueryRowContext(ctx, pagePlan.countQuery, pagePlan.countArgs...).Scan(&total); err != nil {
+	} else if err := r.db.QueryRowReadContext(ctx, pagePlan.countQuery, pagePlan.countArgs...).Scan(&total); err != nil {
 		return ItemListPage{}, fmt.Errorf("failed to count items: %w", err)
 	}
 
@@ -353,7 +359,7 @@ func (r *ItemRepository) FindAllWithDetailsPageContext(ctx context.Context, para
 		pageQueryer = pageTx
 	}
 
-	orderByClause := r.buildOrderByClause(params.SortBy, params.SortAsc)
+	orderByClause := r.buildOrderByClause(params)
 
 	limit := params.Pagination.Limit
 	if limit <= 0 {
@@ -382,9 +388,9 @@ func (r *ItemRepository) FindAllWithDetailsPageContext(ctx context.Context, para
 	// rows. Keeping the page IDs in a CTE means only the requested rows pay for
 	// descriptions, hierarchy/status enrichment, and the correlated status
 	// transition lookup.
-	pageQuery := "WITH page_items AS (SELECT i.id " + pagePlan.pageFromClause + pagePlan.pageWhereClause + orderByClause + fmt.Sprintf(" LIMIT %d OFFSET %d", fetchLimit, offset) + ") "
+	pageQuery := "WITH page_items AS (" + itemListPageIDQuery(pagePlan, orderByClause, fetchLimit, offset) + ") "
 	fullQuery := pageQuery + selectClause + fromClause + " JOIN page_items page ON page.id = i.id" + orderByClause
-	rows, err := pageQueryer.QueryContext(ctx, fullQuery, pagePlan.pageArgs...)
+	rows, err := queryItemListPage(ctx, pageQueryer, fullQuery, pagePlan.pageArgs...)
 	if err != nil {
 		return ItemListPage{}, fmt.Errorf("failed to query items: %w", err)
 	}
@@ -414,6 +420,13 @@ func (r *ItemRepository) FindAllWithDetailsPageContext(ctx context.Context, para
 	return page, nil
 }
 
+// itemListPageIDQuery selects the ordered page IDs before hydration. Keeping
+// it separate lets the query-plan regression assert the same SQL the list path
+// runs.
+func itemListPageIDQuery(plan itemListPagePlan, orderByClause string, limit, offset int) string {
+	return "SELECT i.id " + plan.pageFromClause + plan.pageWhereClause + orderByClause + fmt.Sprintf(" LIMIT %d OFFSET %d", limit, offset)
+}
+
 // FindIDPageContext returns one ordered item-ID page using the same filters,
 // access scope, count, and sorting contract as the full item list.
 func (r *ItemRepository) FindIDPageContext(ctx context.Context, params ItemListParams) (ItemIDPage, error) {
@@ -428,7 +441,7 @@ func (r *ItemRepository) FindIDPageContext(ctx context.Context, params ItemListP
 		if err != nil {
 			return ItemIDPage{}, fmt.Errorf("failed to count item ids: %w", err)
 		}
-	} else if err := r.db.QueryRowContext(ctx, plan.countQuery, plan.countArgs...).Scan(&total); err != nil {
+	} else if err := r.db.QueryRowReadContext(ctx, plan.countQuery, plan.countArgs...).Scan(&total); err != nil {
 		return ItemIDPage{}, fmt.Errorf("failed to count item ids: %w", err)
 	}
 
@@ -440,11 +453,9 @@ func (r *ItemRepository) FindIDPageContext(ctx context.Context, params ItemListP
 		limit = 1000
 	}
 	offset := max(params.Pagination.Offset, 0)
-	query := "SELECT i.id " + plan.pageFromClause + plan.pageWhereClause +
-		r.buildOrderByClause(params.SortBy, params.SortAsc) +
-		fmt.Sprintf(" LIMIT %d OFFSET %d", limit, offset)
+	query := itemListPageIDQuery(plan, r.buildOrderByClause(params), limit, offset)
 
-	rows, err := r.db.QueryContext(ctx, query, plan.pageArgs...)
+	rows, err := r.db.QueryReadContext(ctx, query, plan.pageArgs...)
 	if err != nil {
 		return ItemIDPage{}, fmt.Errorf("failed to query item ids: %w", err)
 	}
@@ -486,7 +497,11 @@ func itemListCursorEligible(params ItemListParams) bool {
 		return false
 	}
 	// The keyset predicate below matches only the canonical default order. A
-	// caller asking for another sort keeps the established offset contract.
+	// caller asking for another sort, including a multi-key collection default,
+	// keeps the established offset contract.
+	if len(params.SortTerms) > 0 {
+		return false
+	}
 	return params.SortBy == "" || (params.SortBy == "frac_index" && params.SortAsc)
 }
 
@@ -512,6 +527,22 @@ func decodeItemListCursor(raw string) (itemListCursor, error) {
 
 type itemListPageQueryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// itemListReadQueryer is implemented by database.Database (reader pool) but
+// not by a transaction, which already owns its connection and snapshot.
+type itemListReadQueryer interface {
+	QueryReadContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// queryItemListPage runs a list read on the reader pool when the queryer is
+// the database. A cursor continuation runs in a read transaction, which
+// already owns its connection and snapshot, so it keeps its own QueryContext.
+func queryItemListPage(ctx context.Context, queryer itemListPageQueryer, query string, args ...any) (*sql.Rows, error) {
+	if reader, ok := queryer.(itemListReadQueryer); ok {
+		return reader.QueryReadContext(ctx, query, args...)
+	}
+	return queryer.QueryContext(ctx, query, args...)
 }
 
 func beginItemListCursorTransaction(ctx context.Context, db database.Database) (database.Tx, error) {
@@ -594,6 +625,11 @@ func (r *ItemRepository) buildItemListPagePlan(
 		plan.countQuery = "SELECT COUNT(*) FROM items WHERE workspace_id = ? AND merged_into_item_id IS NULL"
 		plan.countArgs = workspaceArgs
 		plan.pageFromClause = "FROM items i "
+		if itemListOrderNeedsPriorities(params) {
+			// The cached workspace count stays join-free; only page selection
+			// needs the priority urgency column.
+			plan.pageFromClause = "FROM items i LEFT JOIN priorities pri ON i.priority_id = pri.id "
+		}
 		plan.pageWhereClause = "WHERE i.workspace_id = ? AND i.merged_into_item_id IS NULL"
 		plan.pageArgs = workspaceArgs
 		plan.workspaceCountID = workspaceID
@@ -612,7 +648,7 @@ func (r *ItemRepository) FindDistinctWorkspaceIDsContext(ctx context.Context, pa
 		` + ItemListFilterFromClause() + whereClause + `
 		ORDER BY i.workspace_id`
 
-	rows, err := r.db.QueryContext(ctx, query, args...)
+	rows, err := r.db.QueryReadContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query distinct item workspaces: %w", err)
 	}
@@ -931,7 +967,7 @@ func (r *ItemRepository) CountQLQueries(ctx context.Context, workspaceIDs []int,
 		fmt.Fprintf(&builder, "SELECT %d AS idx, COUNT(*) AS n %s %s", i, from, where)
 		args = append(args, whereArgs...)
 	}
-	rows, err := r.db.QueryContext(ctx, builder.String(), args...)
+	rows, err := r.db.QueryReadContext(ctx, builder.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("count queue queries: %w", err)
 	}
@@ -952,9 +988,14 @@ func (r *ItemRepository) CountQLQueries(ctx context.Context, workspaceIDs []int,
 }
 
 // buildOrderByClause constructs the ORDER BY clause.
-// It supports system field identifiers (from systemFieldSortColumns) and custom field IDs
-// (which sort via JSON extraction from i.custom_field_values).
-func (r *ItemRepository) buildOrderByClause(sortBy string, sortAsc bool) string {
+// A saved multi-key vector takes precedence over the single signed request sort.
+// It supports system field identifiers (from systemFieldSortColumns) and custom
+// field IDs (which sort via JSON extraction from i.custom_field_values).
+func (r *ItemRepository) buildOrderByClause(params ItemListParams) string {
+	if len(params.SortTerms) > 0 {
+		return buildOrderByTerms(params.SortTerms)
+	}
+	sortBy, sortAsc := params.SortBy, params.SortAsc
 	if sortBy == "" {
 		return r.defaultOrderBy()
 	}
@@ -967,6 +1008,13 @@ func (r *ItemRepository) buildOrderByClause(sortBy string, sortAsc bool) string 
 	// Preserve the canonical rank order for ascending fractional indexes.
 	if sortBy == "frac_index" && sortAsc {
 		return r.defaultOrderBy()
+	}
+
+	// Priority compares urgency, not the numeric priority ID. A priority with a
+	// lower sort_order is more urgent, so a semantic DESC (highest urgency
+	// first) is an ascending sort_order. Items without a priority sort last.
+	if sortBy == "priority" {
+		return buildOrderByTerms(itemorder.Sort{{Field: itemorder.FieldPriority, Direction: semanticDirection(sortAsc)}})
 	}
 	if sortBy == "last_active_at" {
 		// Bubble Mode is paginated, so its ordering must be both null-safe and
@@ -1014,6 +1062,82 @@ func (r *ItemRepository) buildOrderByClause(sortBy string, sortAsc bool) string 
 	return fmt.Sprintf(" ORDER BY %s %s, i.id ASC", expr, direction)
 }
 
+func semanticDirection(asc bool) itemorder.Direction {
+	if asc {
+		return itemorder.Asc
+	}
+	return itemorder.Desc
+}
+
+// itemListOrderNeedsPriorities reports whether the requested order references
+// the priorities join, so the workspace page fast path must add it.
+func itemListOrderNeedsPriorities(params ItemListParams) bool {
+	if params.SortBy == itemorder.FieldPriority {
+		return true
+	}
+	for _, term := range params.SortTerms {
+		if term.Field == itemorder.FieldPriority {
+			return true
+		}
+	}
+	return false
+}
+
+// itemSortExpression maps a target sort field to its comparable SQL expression
+// and reports whether the expression's natural order is inverted relative to
+// the semantic direction. Priority urgency is the only inverted field: a lower
+// sort_order is more urgent, while DESC means most urgent first.
+//
+// Rank maps to frac_index, the canonical manual rank the importer writes. The
+// legacy lexorank column is left NULL by the importer, so ordering by it would
+// tie every imported row and fall back to the item-ID tie-break.
+func itemSortExpression(field string) (expr string, inverted bool) {
+	switch field {
+	case itemorder.FieldPriority:
+		return "pri.sort_order", true
+	case itemorder.FieldCreatedAt:
+		return "i.created_at", false
+	case itemorder.FieldUpdatedAt:
+		return "i.updated_at", false
+	case itemorder.FieldRank:
+		return "i.frac_index", false
+	default:
+		return "", false
+	}
+}
+
+// buildOrderByTerms compiles an ordered vector into one ORDER BY clause. Every
+// term emits an explicit null-last prefix so SQLite and PostgreSQL agree, and a
+// stable item-ID tie-break applies only after all declared keys tie. The clause
+// is used for page-ID selection and hydration alike, so a page cannot reorder
+// within itself.
+func buildOrderByTerms(terms itemorder.Sort) string {
+	clauses := make([]string, 0, len(terms)*2+1)
+	for _, term := range terms {
+		expr, inverted := itemSortExpression(term.Field)
+		if expr == "" {
+			continue
+		}
+		direction := "ASC"
+		if term.Direction == itemorder.Desc {
+			direction = "DESC"
+		}
+		if inverted {
+			if direction == "ASC" {
+				direction = "DESC"
+			} else {
+				direction = "ASC"
+			}
+		}
+		clauses = append(clauses, fmt.Sprintf("(%s IS NULL) ASC", expr), fmt.Sprintf("%s %s", expr, direction))
+	}
+	if len(clauses) == 0 {
+		return ` ORDER BY i.frac_index ASC`
+	}
+	clauses = append(clauses, "i.id ASC")
+	return " ORDER BY " + strings.Join(clauses, ", ")
+}
+
 func (r *ItemRepository) defaultOrderBy() string {
 	// frac_index is non-null and globally unique, so it fully determines order
 	// while allowing workspace lists to seek through the composite rank index.
@@ -1029,6 +1153,7 @@ func scanItemRow(scanner interface{ Scan(dest ...any) error }, extra ...any) (mo
 	var itemTypeID, parentID, parentWorkspaceItemNumber, iterationID, projectID, timeProjectID, assigneeID, creatorID, statusID, priorityID sql.NullInt64
 	var dueDate, startDate, endDate sql.NullTime
 	var statusSince sql.NullString
+	var statusCompleted bool
 	var teamID, incidentID sql.NullInt64
 	var itemTypeName, itemTypeBuiltinKey, itemTypeIcon, itemTypeColor, parentTitle, iterationName, iterationEndDate, projectName, timeProjectName sql.NullString
 	var teamName, teamColor, teamAvatar sql.NullString
@@ -1042,13 +1167,13 @@ func scanItemRow(scanner interface{ Scan(dest ...any) error }, extra ...any) (mo
 	// populated, so scan through a nullable and fall back to updated_at.
 	var lastActiveAt sql.NullTime
 
-	dest := make([]any, 0, 57+len(extra))
+	dest := make([]any, 0, 58+len(extra))
 	dest = append(dest,
 		&item.ID, &item.WorkspaceID, &item.WorkspaceItemNumber, &itemTypeID, &item.Title, &item.Description,
 		&statusID, &priorityID, &dueDate, &startDate, &endDate, &item.IsTask, &iterationID, &projectID, &inheritProject, &timeProjectID, &assigneeID, &creatorID, &customFieldValuesJSON, &calendarDataJSON, &parentID,
 		&storyPoints, &estimateMinutes, &fracIndex, &item.CreatedAt, &item.UpdatedAt, &lastActiveAt, &item.WorkspaceName, &item.WorkspaceKey, &itemTypeName, &itemTypeBuiltinKey, &itemTypeIcon, &itemTypeColor, &parentTitle, &parentWorkspaceItemNumber, &iterationName, &iterationEndDate, &projectName, &timeProjectName,
 		&assigneeName, &assigneeEmail, &assigneeAvatar, &creatorName, &creatorEmail, &statusName, &statusBuiltinKey, &statusColor, &priorityName, &priorityBuiltinKey, &priorityIcon, &priorityColor,
-		&statusSince,
+		&statusSince, &statusCompleted,
 		&teamID, &incidentID, &teamName, &teamColor, &teamAvatar,
 	)
 	if err := scanner.Scan(append(dest, extra...)...); err != nil {
@@ -1086,6 +1211,11 @@ func scanItemRow(scanner interface{ Scan(dest ...any) error }, extra ...any) (mo
 	if statusSince.Valid {
 		if t, ok := parseDBTime(statusSince.String); ok {
 			item.StatusSince = &t
+			// status_since is the transition into the current status, so it is
+			// the completion time when that status is in a completed category.
+			if statusCompleted {
+				item.CompletedAt = &t
+			}
 		}
 	}
 	if storyPoints.Valid {
@@ -1178,7 +1308,7 @@ func (r *ItemRepository) GetBacklogStatusIDsContext(ctx context.Context, workspa
 	}
 	if scopeID > 0 {
 		var backlogStatusIDsJSON sql.NullString
-		err := r.db.QueryRowContext(ctx, `
+		err := r.db.QueryRowReadContext(ctx, `
 			SELECT backlog_status_ids
 			FROM board_configurations
 			WHERE `+scopeColumn+` = ?
@@ -1199,7 +1329,7 @@ func (r *ItemRepository) GetBacklogStatusIDsContext(ctx context.Context, workspa
 	}
 
 	// Fall back to global "Open" statuses only (not "In Progress")
-	rows, err := r.db.QueryContext(ctx, `
+	rows, err := r.db.QueryReadContext(ctx, `
 		SELECT DISTINCT s.id
 		FROM statuses s
 		JOIN status_categories sc ON s.category_id = sc.id

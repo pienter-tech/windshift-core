@@ -422,13 +422,22 @@ func (s *CommentService) CreateInTx(ctx context.Context, tx database.Tx, itemID,
 // comment-created fact with side effects suppressed. authorID == 0 inserts a
 // system (NULL author) comment.
 func (s *CommentService) CreateImportedInTx(ctx context.Context, tx database.Tx, itemID, authorID int, content string, createdAt, updatedAt time.Time, eventMetadata ...itemevents.Metadata) (int64, error) {
+	return s.createHistoricalComment(ctx, tx, itemID, authorID, content, createdAt, updatedAt, false, eventMetadata...)
+}
+
+// CreateInternalImportedInTx preserves a historical comment without publishing it to customers.
+func (s *CommentService) CreateInternalImportedInTx(ctx context.Context, tx database.Tx, itemID, authorID int, content string, createdAt time.Time, metadata itemevents.Metadata) (int64, error) {
+	return s.createHistoricalComment(ctx, tx, itemID, authorID, content, createdAt, createdAt, true, metadata)
+}
+
+func (s *CommentService) createHistoricalComment(ctx context.Context, tx database.Tx, itemID, authorID int, content string, createdAt, updatedAt time.Time, private bool, eventMetadata ...itemevents.Metadata) (int64, error) {
 	content = normalizeImportedCommentSource(content)
 	var author any
 	if authorID != 0 {
 		author = authorID
 	}
 	var id int64
-	err := tx.QueryRowContext(ctx, insertCommentAuthorSQL, itemID, author, content, false, createdAt, updatedAt).Scan(&id)
+	err := tx.QueryRowContext(ctx, insertCommentAuthorSQL, itemID, author, content, private, createdAt, updatedAt).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
@@ -452,9 +461,9 @@ func (s *CommentService) CreateImportedInTx(ctx context.Context, tx database.Tx,
 		authorIDPtr = &authorID
 	}
 	_, err = itemevents.NewRecorder(s.db).CommentCreated(ctx, tx, workspaceID, itemevents.CommentCreatedV1{
-		ItemID: itemID, CommentID: id, AuthorID: authorIDPtr, SuppressSideEffects: true,
+		ItemID: itemID, CommentID: id, AuthorID: authorIDPtr, IsPrivate: private, SuppressSideEffects: true,
 	}, metadata)
-	if err == nil && authorID > 0 {
+	if err == nil && authorID > 0 && !private {
 		err = repository.NewItemSupportEventRepository(s.db).RecordFirstResponse(tx, itemID, createdAt)
 	}
 	return id, err
@@ -531,7 +540,7 @@ func (s *CommentService) create(ctx context.Context, params CreateCommentParams)
 	}
 	// A merged duplicate is a read-only redirect: comments belong on the
 	// canonical ticket (WI-1528).
-	if mergedInto, err := repository.NewItemRepository(s.db).MergedIntoItemID(context.Background(), params.ItemID); err == nil && mergedInto != nil {
+	if mergedInto, err := repository.NewItemRepository(s.db).MergedIntoItemID(ctx, params.ItemID); err == nil && mergedInto != nil {
 		return nil, NewServiceError(409, fmt.Sprintf("item %d was merged into item %d; comment on the canonical ticket instead", params.ItemID, *mergedInto))
 	}
 
@@ -826,12 +835,13 @@ func (s *CommentService) create(ctx context.Context, params CreateCommentParams)
 	PublishItemChange(params.ItemID)
 
 	if s.issueSync != nil && !params.IsPrivate && !params.SuppressNotifications && params.AuthorID > 0 {
-		//nolint:gosec // The GitHub push intentionally outlives the request.
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			s.issueSync.PushCommentToIssue(ctx, params.ItemID, int(commentID), params.AuthorID, params.Content)
-		}()
+		issueSync := s.issueSync
+		itemID := params.ItemID
+		authorID := params.AuthorID
+		content := params.Content
+		enqueueCommentSync(func(ctx context.Context) {
+			issueSync.PushCommentToIssue(ctx, itemID, int(commentID), authorID, content)
+		})
 	}
 
 	// 9. Return created comment
@@ -1291,11 +1301,13 @@ func (s *CommentService) UpdateWithEffects(params UpdateCommentParams) (*models.
 		s.webhookSender.DispatchEvent("comment.updated", item)
 	}
 	if s.issueSync != nil && !updated.IsPrivate && before.AuthorID != nil {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			s.issueSync.PushCommentUpdateToIssue(ctx, params.CommentID, *before.AuthorID, params.Content)
-		}()
+		issueSync := s.issueSync
+		commentID := params.CommentID
+		authorID := *before.AuthorID
+		content := params.Content
+		enqueueCommentSync(func(ctx context.Context) {
+			issueSync.PushCommentUpdateToIssue(ctx, commentID, authorID, content)
+		})
 	}
 	return updated, nil
 }

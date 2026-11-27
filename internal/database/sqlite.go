@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -49,38 +48,6 @@ func toUTCArgs(args []any) []any {
 	return out
 }
 
-// writeQueryPrefixes are statement starts that always need the dedicated
-// write connection. WITH is included as an accepted false-positive: a
-// read-only CTE will get routed to the writer (cheap, harmless), but a
-// write-returning CTE that wasn't routed (the old behavior) would lose
-// single-writer serialization (expensive, broken).
-var writeQueryPrefixes = []string{
-	"INSERT",
-	"UPDATE",
-	"DELETE",
-	"REPLACE",
-	"MERGE",
-	"WITH",
-	"CREATE",
-	"ALTER",
-	"DROP",
-	"VACUUM",
-	"TRUNCATE",
-}
-
-// isWriteQuery returns true if the query is a write operation. SQLite's
-// single-writer model means we must route writes through the dedicated
-// write connection; missing a write here silently loses serialization.
-func isWriteQuery(query string) bool {
-	trimmed := strings.ToUpper(strings.TrimSpace(query))
-	for _, p := range writeQueryPrefixes {
-		if strings.HasPrefix(trimmed, p) {
-			return true
-		}
-	}
-	return false
-}
-
 // SQLiteDB wraps the existing DB struct to implement the Database interface
 type SQLiteDB struct {
 	*DB
@@ -106,71 +73,135 @@ func (s *SQLiteDB) GetDB() *sql.DB {
 	return s.DB.DB
 }
 
+// NamedPools exposes the SQLite reader and writer pools separately so
+// diagnostics and metrics do not report only the reader pool.
+func (s *SQLiteDB) NamedPools() []NamedPool {
+	return []NamedPool{
+		{Name: "reader", DB: s.DB.DB},
+		{Name: "writer", DB: s.writeConn},
+	}
+}
+
 // GetDriverName returns the database driver name
 func (s *SQLiteDB) GetDriverName() string {
 	return "sqlite"
 }
 
-// Query executes a query that returns rows
+// Query executes a read-only query that returns rows. Reader connections run
+// with query_only=ON, so a write sent here fails instead of bypassing the
+// writer. Use QueryWrite or QueryWriteContext for row-returning writes.
 func (s *SQLiteDB) Query(query string, args ...any) (*sql.Rows, error) {
-	return s.DB.Query(query, toUTCArgs(args)...)
+	rows, err := s.DB.Query(query, toUTCArgs(args)...)
+	if err == nil {
+		ObserveRequestQuerySuccess()
+	}
+	return rows, err
 }
 
-// QueryRow executes a query that returns at most one row.
-// Write queries (INSERT/UPDATE/DELETE) are routed through the dedicated write
-// connection so that INSERT ... RETURNING does not race with other writers.
-// last review: ser, 210426, OPTIMIZE: Check whether the write fallback is still needed
+// QueryRow executes a read-only query that returns at most one row. See Query.
 func (s *SQLiteDB) QueryRow(query string, args ...any) *sql.Row {
-	args = toUTCArgs(args)
-	if isWriteQuery(query) {
-		return s.writeConn.QueryRow(query, args...)
+	return s.DB.QueryRow(query, toUTCArgs(args)...)
+}
+
+// QueryWrite executes a write statement that returns rows on the dedicated
+// write connection, so INSERT ... RETURNING does not race with other writers.
+func (s *SQLiteDB) QueryWrite(query string, args ...any) (*sql.Rows, error) {
+	rows, err := s.writeConn.Query(query, toUTCArgs(args)...)
+	if err == nil {
+		ObserveRequestQuerySuccess()
 	}
-	return s.DB.QueryRow(query, args...)
+	return rows, err
+}
+
+// QueryRowWrite executes a write statement that returns at most one row on the
+// dedicated write connection.
+func (s *SQLiteDB) QueryRowWrite(query string, args ...any) *sql.Row {
+	return s.writeConn.QueryRow(query, toUTCArgs(args)...)
 }
 
 // Exec executes a query that doesn't return rows
 // Always uses write connection for safety (all Exec operations are writes)
 func (s *SQLiteDB) Exec(query string, args ...any) (sql.Result, error) {
-	return s.writeConn.Exec(query, toUTCArgs(args)...)
+	result, err := s.writeConn.Exec(query, toUTCArgs(args)...)
+	if err == nil {
+		ObserveRequestQuerySuccess()
+	}
+	return result, err
 }
 
-// QueryContext executes a query with context that returns rows.
-// Write-returning queries (e.g. WITH ... INSERT/UPDATE/DELETE ... RETURNING)
-// must route through the write connection so they don't lose single-writer
-// serialization. Mirrors QueryRowContext, which already applies isWriteQuery.
+// QueryContext executes a read-only query with context that returns rows.
 func (s *SQLiteDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	args = toUTCArgs(args)
-	if isWriteQuery(query) {
-		return s.writeConn.QueryContext(ctx, query, args...)
+	rows, err := s.DB.QueryContext(ctx, query, toUTCArgs(args)...)
+	if err == nil {
+		ObserveRequestQuerySuccess()
 	}
-	return s.DB.QueryContext(ctx, query, args...)
+	return rows, err
 }
 
-// QueryRowContext executes a query with context that returns at most one row.
-// Write queries (INSERT/UPDATE/DELETE) are routed through the dedicated write
-// connection so that INSERT ... RETURNING does not race with other writers.
+// QueryRowContext executes a read-only query with context that returns at most
+// one row.
 func (s *SQLiteDB) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
-	args = toUTCArgs(args)
-	if isWriteQuery(query) {
-		return s.writeConn.QueryRowContext(ctx, query, args...)
+	return s.DB.QueryRowContext(ctx, query, toUTCArgs(args)...)
+}
+
+// QueryWriteContext executes a write statement that returns rows with context
+// on the dedicated write connection.
+func (s *SQLiteDB) QueryWriteContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	rows, err := s.writeConn.QueryContext(ctx, query, toUTCArgs(args)...)
+	if err == nil {
+		ObserveRequestQuerySuccess()
 	}
-	return s.DB.QueryRowContext(ctx, query, args...)
+	return rows, err
+}
+
+// QueryRowWriteContext executes a write statement that returns at most one row
+// with context on the dedicated write connection.
+func (s *SQLiteDB) QueryRowWriteContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return s.writeConn.QueryRowContext(ctx, query, toUTCArgs(args)...)
+}
+
+// QueryReadContext executes a known read-only statement on the reader pool.
+// Reader connections enforce it with query_only=ON.
+func (s *SQLiteDB) QueryReadContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	rows, err := s.DB.QueryContext(ctx, query, toUTCArgs(args)...)
+	if err == nil {
+		ObserveRequestQuerySuccess()
+	}
+	return rows, err
+}
+
+// QueryRowReadContext executes a known read-only statement on the reader pool.
+// Same contract as QueryReadContext.
+func (s *SQLiteDB) QueryRowReadContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return s.DB.QueryRowContext(ctx, query, toUTCArgs(args)...)
 }
 
 // ExecContext executes a query with context that doesn't return rows
 // Always uses write connection for safety (all Exec operations are writes)
 func (s *SQLiteDB) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	return s.writeConn.ExecContext(ctx, query, toUTCArgs(args)...)
+	result, err := s.writeConn.ExecContext(ctx, query, toUTCArgs(args)...)
+	if err == nil {
+		ObserveRequestQuerySuccess()
+	}
+	return result, err
 }
 
 // ExecWrite explicitly executes a write query using the dedicated write connection
 func (s *SQLiteDB) ExecWrite(query string, args ...any) (sql.Result, error) {
-	return s.writeConn.Exec(query, toUTCArgs(args)...)
+	result, err := s.writeConn.Exec(query, toUTCArgs(args)...)
+	if err == nil {
+		ObserveRequestQuerySuccess()
+	}
+	return result, err
 }
 
 // ExecWriteContext explicitly executes a write query with context using the dedicated write connection
 func (s *SQLiteDB) ExecWriteContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	return s.writeConn.ExecContext(ctx, query, toUTCArgs(args)...)
+	result, err := s.writeConn.ExecContext(ctx, query, toUTCArgs(args)...)
+	if err == nil {
+		ObserveRequestQuerySuccess()
+	}
+	return result, err
 }
 
 // Begin starts a new transaction (returns wrapped transaction)
@@ -179,7 +210,9 @@ func (s *SQLiteDB) Begin() (Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewSQLiteTx(tx), nil
+	wrapped := NewSQLiteTx(tx)
+	AttachTxEffects(wrapped, NewTxEffects())
+	return wrapped, nil
 }
 
 // BeginTx starts a new transaction with options (returns wrapped transaction)
@@ -188,7 +221,9 @@ func (s *SQLiteDB) BeginTx(ctx context.Context, opts *sql.TxOptions) (Tx, error)
 	if err != nil {
 		return nil, err
 	}
-	return NewSQLiteTx(tx), nil
+	wrapped := NewSQLiteTx(tx)
+	AttachTxEffects(wrapped, NewTxEffects())
+	return wrapped, nil
 }
 
 // Close closes the database connection

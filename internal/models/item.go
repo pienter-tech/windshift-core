@@ -1,6 +1,10 @@
 package models
 
-import "time"
+import (
+	"time"
+
+	"windshift/internal/itemorder"
+)
 
 // Item represents a unit of work with hierarchical support.
 type Item struct {
@@ -41,6 +45,11 @@ type Item struct {
 	CreatorID               *int `json:"creator_id,omitempty"`                 // Internal user who created this item
 	ReporterID              *int `json:"reporter_id,omitempty"`                // User who reported this item (from Jira import)
 	CreatorPortalCustomerID *int `json:"creator_portal_customer_id,omitempty"` // Portal customer who created this item (for portal submissions)
+	// ContactEmail/ContactName record an unverified inbound email sender until a
+	// reply key proves they control the address (WI-2365). They are not a portal
+	// identity: the item is not listed in any customer's portal.
+	ContactEmail string `json:"contact_email,omitempty"`
+	ContactName  string `json:"contact_name,omitempty"`
 	// Portal submission tracking fields (immutable once set)
 	ChannelID         *int                    `json:"channel_id,omitempty"`      // Portal/channel this request was submitted through
 	RequestTypeID     *int                    `json:"request_type_id,omitempty"` // Request type used for submission
@@ -464,8 +473,12 @@ type Collection struct {
 	Description string  `json:"description"`
 	QLQuery     string  `json:"ql_query"`
 	FilterState *string `json:"filter_state"`
-	IsPublic    bool    `json:"is_public"`
-	IsPrivate   bool    `json:"is_private"`
+	// DefaultSort is the saved, ordered multi-key sort applied when a caller
+	// opens the collection without an explicit request sort. Nil means the
+	// native rank order stays in effect.
+	DefaultSort itemorder.Sort `json:"default_sort,omitempty"`
+	IsPublic    bool           `json:"is_public"`
+	IsPrivate   bool           `json:"is_private"`
 	// PublicMilestoneSwimlanes groups the anonymous public board by milestone.
 	PublicMilestoneSwimlanes bool    `json:"public_milestone_swimlanes"`
 	WorkspaceID              *int    `json:"workspace_id"`

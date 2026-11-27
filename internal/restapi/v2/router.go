@@ -17,6 +17,8 @@ import (
 	apispec "windshift/api"
 	tokenauth "windshift/internal/auth"
 	"windshift/internal/contextkeys"
+	"windshift/internal/handlers"
+	"windshift/internal/jiracsv"
 	"windshift/internal/logger"
 	"windshift/internal/models"
 	"windshift/internal/objecttranslation"
@@ -482,6 +484,10 @@ type globalPermissionReader interface {
 	HasGlobalPermission(int, string) (bool, error)
 }
 
+type teamAccess interface {
+	IsTeamAdmin(teamID, userID int) (bool, error)
+}
+
 type groupApplication interface {
 	ListPage(int, int) ([]models.TeamGroup, int, error)
 	Get(int, bool) (*models.TeamGroup, error)
@@ -528,6 +534,7 @@ type attachmentApplication interface {
 }
 
 type pageAttachmentApplication interface {
+	UploadPolicy() (services.ItemAttachmentUploadPolicy, error)
 	UploadPageAttachment(context.Context, services.PageAttachmentUploadInput) (models.AttachmentUploadResponse, error)
 	OpenPageAttachment(context.Context, int, int, bool) (*services.ItemAttachmentBinary, error)
 }
@@ -628,6 +635,12 @@ type actionApplication interface {
 	Execute(int, int, int, int) (models.ActionExecutionStatus, error)
 }
 
+// proxyTrustDiagnostics is the admin proxy-trust read the v2 session route
+// exposes. *handlers.DiagnosticsHandler satisfies it.
+type proxyTrustDiagnostics interface {
+	ProxyTrust(r *http.Request) (handlers.ProxyTrustStatus, error)
+}
+
 // Deps lists every required v2 dependency. Construction has no fallbacks.
 type Deps struct {
 	OperatorControls             *services.OperatorControlsService
@@ -678,39 +691,45 @@ type Deps struct {
 	Timers                       timerApplication
 	SystemAdmins                 systemAdministrator
 	GlobalPermission             globalPermissionReader
-	Groups                       groupApplication
-	AdminUsers                   adminUserApplication
-	AuditLogs                    auditLogReader
-	AdminTokens                  adminTokenManager
-	AdminAuditor                 *logger.Auditor
-	AdminTranslations            *objecttranslation.Service
-	Comments                     commentApplication
-	CommentAccess                commentAccess
-	Attachments                  attachmentApplication
-	PageAttachments              pageAttachmentApplication
-	Collections                  collectionApplication
-	Planning                     planningApplication
-	MilestoneComments            milestoneCommentApplication
-	MilestonePageLinks           milestonePageLinkApplication
-	MilestoneActivity            milestoneActivityApplication
-	Links                        linkApplication
-	AgentRuns                    agentRunApplication
-	AgentSkills                  agentSkillReader
-	ConditionSets                conditionSetApplication
-	Governance                   governanceApplication
-	Actions                      actionApplication
-	TestManagement               *services.TestManagementApplicationService
-	Assets                       *services.AssetApplicationService
-	ItemApplication              *services.ItemApplicationService
-	ItemDetail                   *services.ItemDetailApplicationService
-	ItemLifecycle                *services.ItemLifecycleService
-	TicketImport                 *services.TicketImportService
-	SessionMiddleware            func(http.Handler) http.Handler
-	SearchAllowed                func(*http.Request) bool
-	DBRequestTimeout             time.Duration
-	CORS                         Middleware
-	CSRF                         csrfValidator
-	Concurrency                  concurrencyLimiter
+	// TeamAccess checks team-level membership roles. Optional: nil keeps the
+	// team-scoped routes answering not-found.
+	TeamAccess         teamAccess
+	Groups             groupApplication
+	AdminUsers         adminUserApplication
+	AuditLogs          auditLogReader
+	AdminTokens        adminTokenManager
+	AdminAuditor       *logger.Auditor
+	AdminTranslations  *objecttranslation.Service
+	Comments           commentApplication
+	CommentAccess      commentAccess
+	Attachments        attachmentApplication
+	PageAttachments    pageAttachmentApplication
+	Collections        collectionApplication
+	Planning           planningApplication
+	MilestoneComments  milestoneCommentApplication
+	MilestonePageLinks milestonePageLinkApplication
+	MilestoneActivity  milestoneActivityApplication
+	Links              linkApplication
+	AgentRuns          agentRunApplication
+	AgentSkills        agentSkillReader
+	ConditionSets      conditionSetApplication
+	Governance         governanceApplication
+	Actions            actionApplication
+	TestManagement     *services.TestManagementApplicationService
+	Assets             *services.AssetApplicationService
+	ItemApplication    *services.ItemApplicationService
+	ItemDetail         *services.ItemDetailApplicationService
+	ItemLifecycle      *services.ItemLifecycleService
+	TicketImport       *services.TicketImportService
+	JiraCSV            *jiracsv.Service
+	// Diagnostics serves the admin proxy-trust read on the session contract.
+	Diagnostics       proxyTrustDiagnostics
+	SessionMiddleware func(http.Handler) http.Handler
+	SearchAllowed     func(*http.Request) bool
+	DBRequestTimeout  time.Duration
+	CORS              Middleware
+	CSRF              csrfValidator
+	Concurrency       concurrencyLimiter
 	// RateLimiter is the per-user request-rate backstop for authenticated v2
 	// routes. Optional: nil leaves v2 unthrottled.
 	RateLimiter requestLimiter
@@ -994,10 +1013,12 @@ func buildRoutes(deps Deps) []route {
 	registerOverviewChartRoutes(&builder, deps)
 	registerSLARoutes(&builder, deps)
 	registerSLACalendarRoutes(&builder, deps)
+	registerSLATeamCalendarRoutes(&builder, deps)
 	registerSLAWarningThresholdRoutes(&builder, deps)
 	registerSLATeamBindingRoutes(&builder, deps)
 	registerSLAMetricRoutes(&builder, deps)
 	registerTicketImportRoutes(&builder, deps.TicketImport)
+	registerJiraCSVRoutes(&builder, deps)
 	applyEmbeddedContractMetadata(builder.routes, contractMetadataJSON)
 	applyAuditSpecs(builder.routes)
 	return builder.routes
@@ -1037,11 +1058,13 @@ func applyEmbeddedContractMetadata(routes []route, document []byte) {
 		raw := item[strings.ToLower(routes[index].Method)]
 		_ = json.Unmarshal(raw, &operation)
 		routes[index].OperationID = canonicalOperationID(routes[index].Method, routes[index].Path)
-		if len(operation.Tag) > 0 {
-			routes[index].Tag = operation.Tag[0]
+		if routes[index].Summary == "" {
+			if len(operation.Tag) > 0 {
+				routes[index].Tag = operation.Tag[0]
+			}
+			routes[index].Summary = operation.Summary
+			routes[index].Description = semanticRouteDescription(routes[index].Method, operation.Summary)
 		}
-		routes[index].Summary = operation.Summary
-		routes[index].Description = semanticRouteDescription(routes[index].Method, operation.Summary)
 		routes[index].Parameters = contractParameters(item["parameters"], operation.Parameters, spec.Components.Parameters)
 		if routes[index].Path == "/workspaces/{workspace_id}/actions/validate" && routes[index].Tag == "" {
 			routes[index].Tag = "Automation"
@@ -1106,6 +1129,18 @@ func appendUniqueParameter(parameters []ParameterMetadata, candidate ParameterMe
 }
 
 func applyParameterCorrections(route *Route) {
+	if strings.HasPrefix(route.Path, jiraCSVBase+"/") {
+		switch route.Path {
+		case jiraCSVBase + "/key":
+			upsertParameter(route, stringQuery("key", "Proposed new workspace key."))
+		case jiraCSVBase + "/catalog":
+			upsertParameter(route, positiveIDQuery("workspace_id", "Existing destination; omit for workspace creation defaults."))
+		case jiraCSVBase + "/jobs/{job_id}":
+			upsertParameter(route, ParameterMetadata{Name: "job_id", In: "path", Required: true, Description: "Owned CSV import job identifier.", Schema: map[string]any{"type": "string"}})
+		case jiraCSVBase + "/start":
+			route.DocumentedErrors = append(route.DocumentedErrors, http.StatusConflict)
+		}
+	}
 	if route.Path == "/operator-controls" {
 		route.Description = "Read effective operator restrictions, current instance usage and blocked script definitions. Requires system administrator permission and admin:operator-controls:read for bearer tokens. Credentials and deployment paths are never returned. This read-only operation cannot modify operator policy."
 	}
@@ -1199,6 +1234,11 @@ func applyParameterCorrections(route *Route) {
 		})
 	case "GET /workspaces":
 		upsertParameter(route, stringQuery("ids", "Comma-separated workspace IDs to resolve directly, at most 200. When set, the response contains exactly those workspaces the caller can view; search and pagination are ignored."))
+		upsertParameter(route, ParameterMetadata{Name: "personal", In: "query", Description: "Restricts results to personal (true) or non-personal (false) workspaces. Omit to include both.", Schema: map[string]any{"type": "boolean"}})
+	case "GET /screens":
+		upsertParameter(route, stringQuery("search", "Case-insensitive substring match on screen name and description."))
+		upsertParameter(route, enumQuery("sort", "Sort field; prefix with '-' for descending order.", "name", "-name", "created_at", "-created_at", "updated_at", "-updated_at"))
+		upsertParameter(route, booleanQuery("include_fields", "Includes each screen's configured field layout in the response.", false))
 	case "GET /query-language/values":
 		source := enumQuery("source", "Completion value catalog to search.",
 			"workspaces", "statuses", "status_categories", "priorities", "users", "milestones", "iterations", "projects", "item_types", "labels")
@@ -1236,6 +1276,7 @@ func applyParameterCorrections(route *Route) {
 		}
 	case "GET /time/worklogs":
 		upsertParameter(route, positiveIDQuery("project_id", "Restricts worklogs to one time project."))
+		upsertParameter(route, booleanQuery("mine", "Restricts results and totals to the authenticated user's own worklogs.", false))
 		fallthrough
 	case "GET /items/{item_id}/worklogs", "GET /time/projects/{project_id}/worklogs":
 		upsertParameter(route, dateQuery("from", "Includes worklogs on or after this civil date."))

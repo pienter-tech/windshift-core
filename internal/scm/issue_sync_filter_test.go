@@ -29,13 +29,13 @@ type labelFilterForge struct {
 
 func (f *labelFilterForge) roundTrip(request *http.Request) (*http.Response, error) {
 	if request.Method != http.MethodGet {
-		return jsonResponse(http.StatusNotFound, `{}`), nil
+		return forkJSONResponse(http.StatusNotFound, `{}`), nil
 	}
 	if strings.HasSuffix(request.URL.Path, "/comments") {
-		return jsonResponse(http.StatusOK, `[]`), nil
+		return forkJSONResponse(http.StatusOK, `[]`), nil
 	}
 	if !strings.HasSuffix(request.URL.Path, "/repos/pienter/app/issues") {
-		return jsonResponse(http.StatusNotFound, `{}`), nil
+		return forkJSONResponse(http.StatusNotFound, `{}`), nil
 	}
 
 	query := request.URL.Query()
@@ -86,7 +86,7 @@ func (f *labelFilterForge) roundTrip(request *http.Request) (*http.Response, err
 		})
 	}
 	out, _ := json.Marshal(listed)
-	return jsonResponse(http.StatusOK, string(out)), nil
+	return forkJSONResponse(http.StatusOK, string(out)), nil
 }
 
 func (f *labelFilterForge) sentLabelParams() []string {
@@ -104,7 +104,7 @@ func newLabelFilterProvider(t *testing.T, forge *labelFilterForge) Provider {
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider.httpClient = &http.Client{Transport: roundTripFunc(forge.roundTrip)}
+	provider.httpClient = &http.Client{Transport: forkRoundTripFunc(forge.roundTrip)}
 	return provider
 }
 

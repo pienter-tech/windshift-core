@@ -31,7 +31,6 @@ CREATE TABLE IF NOT EXISTS system_settings (
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_system_settings_key ON system_settings(key);
 CREATE INDEX IF NOT EXISTS idx_system_settings_category ON system_settings(category);
 
 -- Reviews table
@@ -64,7 +63,6 @@ CREATE TABLE IF NOT EXISTS plugin_registry (
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_plugin_registry_name ON plugin_registry(name);
 CREATE INDEX IF NOT EXISTS idx_plugin_registry_enabled ON plugin_registry(enabled);
 
 -- API tokens table
@@ -86,7 +84,6 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 );
 
 CREATE INDEX IF NOT EXISTS idx_api_tokens_user_id ON api_tokens(user_id);
-CREATE INDEX IF NOT EXISTS idx_api_tokens_token_hash ON api_tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_api_tokens_expires_at ON api_tokens(expires_at);
 
 -- OAuth 2.0 server tables. Pair with internal/handlers/oauth.go and
@@ -111,7 +108,6 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_oauth_clients_client_id ON oauth_clients(client_id);
 CREATE INDEX IF NOT EXISTS idx_oauth_clients_enabled ON oauth_clients(enabled);
 
 -- oauth_authorization_codes: short-lived authorization codes minted on
@@ -135,7 +131,6 @@ CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_oauth_authorization_codes_code ON oauth_authorization_codes(code);
 CREATE INDEX IF NOT EXISTS idx_oauth_authorization_codes_expires_at ON oauth_authorization_codes(expires_at);
 
 -- oauth_refresh_tokens: 30-day refresh tokens with rotation. token_hash is
@@ -158,7 +153,6 @@ CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_oauth_refresh_tokens_token_hash ON oauth_refresh_tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_oauth_refresh_tokens_api_token_id ON oauth_refresh_tokens(api_token_id);
 CREATE INDEX IF NOT EXISTS idx_oauth_refresh_tokens_expires_at ON oauth_refresh_tokens(expires_at);
 
@@ -172,8 +166,6 @@ CREATE TABLE IF NOT EXISTS collection_categories (
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_collection_categories_name ON collection_categories(name);
-
 -- Collections table
 CREATE TABLE IF NOT EXISTS collections (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -181,6 +173,7 @@ CREATE TABLE IF NOT EXISTS collections (
 	description TEXT,
 	ql_query TEXT,
 	filter_state TEXT,
+	default_sort TEXT,
 	is_public BOOLEAN DEFAULT false,
 	is_private BOOLEAN NOT NULL DEFAULT false,
 	public_milestone_swimlanes BOOLEAN NOT NULL DEFAULT false,
@@ -209,7 +202,6 @@ CREATE INDEX IF NOT EXISTS idx_collections_workspace_id ON collections(workspace
 CREATE INDEX IF NOT EXISTS idx_collections_created_by ON collections(created_by);
 CREATE INDEX IF NOT EXISTS idx_collections_is_public ON collections(is_public);
 CREATE INDEX IF NOT EXISTS idx_collections_category_id ON collections(category_id);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_collections_public_slug ON collections(public_slug);
 
 -- migration: 20261126_board_portal_placements
 CREATE TABLE IF NOT EXISTS board_placements (
@@ -225,7 +217,6 @@ CREATE TABLE IF NOT EXISTS board_placements (
 	UNIQUE(collection_id, channel_id)
 );
 CREATE INDEX IF NOT EXISTS idx_board_placements_channel ON board_placements(channel_id, display_order);
-
 
 CREATE TRIGGER IF NOT EXISTS trg_collections_change_update AFTER UPDATE OF ql_query, filter_state, workspace_id ON collections
 BEGIN
@@ -294,7 +285,11 @@ CREATE TABLE IF NOT EXISTS board_configurations (
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
-	FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE
+	FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE,
+	CONSTRAINT board_configurations_exactly_one_owner CHECK (
+		(workspace_id IS NOT NULL AND collection_id IS NULL) OR
+		(workspace_id IS NULL AND collection_id IS NOT NULL)
+	)
 );
 
 CREATE TABLE IF NOT EXISTS board_columns (
@@ -319,8 +314,10 @@ CREATE TABLE IF NOT EXISTS board_column_statuses (
 	UNIQUE(board_column_id, status_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_board_configurations_workspace_id ON board_configurations(workspace_id);
-CREATE INDEX IF NOT EXISTS idx_board_configurations_collection_id ON board_configurations(collection_id);
+-- One configuration per owner. Partial unique indexes also back the
+-- workspace/collection lookups, so no separate plain index is needed.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_board_configurations_workspace ON board_configurations(workspace_id) WHERE workspace_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_board_configurations_collection ON board_configurations(collection_id) WHERE collection_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_board_columns_board_configuration_id ON board_columns(board_configuration_id);
 CREATE INDEX IF NOT EXISTS idx_board_columns_display_order ON board_columns(display_order);
 CREATE INDEX IF NOT EXISTS idx_board_column_statuses_board_column_id ON board_column_statuses(board_column_id);
@@ -418,19 +415,10 @@ CREATE INDEX IF NOT EXISTS idx_item_watches_item_id ON item_watches(item_id);
 CREATE INDEX IF NOT EXISTS idx_item_watches_user_id ON item_watches(user_id);
 CREATE INDEX IF NOT EXISTS idx_item_watches_user_active ON item_watches(user_id, is_active);
 
--- Request types and fields for portal/channel routing
-CREATE TABLE IF NOT EXISTS request_types (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	name TEXT NOT NULL UNIQUE,
-	description TEXT,
-	icon TEXT DEFAULT 'MessageSquare',
-	color TEXT DEFAULT '#3B82F6',
-	is_default BOOLEAN DEFAULT false,
-	display_order INTEGER DEFAULT 0,
-	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-
+-- request_type_fields for portal/channel routing. request_types itself is
+-- created by request_types.sql (channel-scoped and per item type); the old
+-- globally-unique declaration that lived here never applied because that file
+-- loads first, so it has been removed.
 CREATE TABLE IF NOT EXISTS request_type_fields (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	request_type_id INTEGER NOT NULL,
@@ -481,9 +469,6 @@ CREATE TABLE IF NOT EXISTS calendar_feed_tokens (
 	FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_calendar_feed_tokens_token ON calendar_feed_tokens(token);
-CREATE INDEX IF NOT EXISTS idx_calendar_feed_tokens_user_id ON calendar_feed_tokens(user_id);
-
 -- SCIM tokens table for dedicated SCIM authentication
 CREATE TABLE IF NOT EXISTS scim_tokens (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -522,7 +507,6 @@ CREATE TABLE IF NOT EXISTS cli_auth_codes (
 	consumed_at DATETIME
 );
 
-CREATE INDEX IF NOT EXISTS idx_cli_auth_codes_code ON cli_auth_codes(code);
 CREATE INDEX IF NOT EXISTS idx_cli_auth_codes_expires_at ON cli_auth_codes(expires_at);
 
 -- Native auth codes (short-lived, single-use). Bridge a system-browser SSO
@@ -540,7 +524,6 @@ CREATE TABLE IF NOT EXISTS native_auth_codes (
 	consumed_at DATETIME
 );
 
-CREATE INDEX IF NOT EXISTS idx_native_auth_codes_code ON native_auth_codes(code);
 CREATE INDEX IF NOT EXISTS idx_native_auth_codes_expires_at ON native_auth_codes(expires_at);
 
 -- Background scheduler runs: one row per tick of each in-process scheduler

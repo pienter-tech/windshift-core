@@ -3134,6 +3134,10 @@
                 "description": "The approval set status id value.",
                 "type": "integer"
               },
+              "can_decide": {
+                "description": "The can decide value.",
+                "type": "boolean"
+              },
               "completed_at": {
                 "description": "The completed at value.",
                 "format": "date-time",
@@ -3390,6 +3394,10 @@
                 "approval_set_status_id": {
                   "description": "The approval set status id value.",
                   "type": "integer"
+                },
+                "can_decide": {
+                  "description": "The can decide value.",
+                  "type": "boolean"
                 },
                 "completed_at": {
                   "description": "The completed at value.",
@@ -7541,6 +7549,28 @@
                     "nullable": true,
                     "type": "integer"
                   },
+                  "default_sort": {
+                    "description": "The default sort value.",
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "direction": {
+                          "description": "The direction value.",
+                          "type": "string"
+                        },
+                        "field": {
+                          "description": "The field value.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "direction",
+                        "field"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
                   "description": {
                     "description": "The description value.",
                     "type": "string"
@@ -8066,6 +8096,28 @@
                 "description": "The creator name value.",
                 "type": "string"
               },
+              "default_sort": {
+                "description": "The default sort value.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "direction": {
+                      "description": "The direction value.",
+                      "type": "string"
+                    },
+                    "field": {
+                      "description": "The field value.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "direction",
+                    "field"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "description": {
                 "description": "The description value.",
                 "type": "string"
@@ -8426,6 +8478,28 @@
                 "creator_name": {
                   "description": "The creator name value.",
                   "type": "string"
+                },
+                "default_sort": {
+                  "description": "The default sort value.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "direction": {
+                        "description": "The direction value.",
+                        "type": "string"
+                      },
+                      "field": {
+                        "description": "The field value.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "direction",
+                      "field"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
                 },
                 "description": {
                   "description": "The description value.",
@@ -9648,6 +9722,10 @@
                           "is_required": {
                             "description": "The is required value.",
                             "type": "boolean"
+                          },
+                          "placement": {
+                            "description": "The placement value.",
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -11312,6 +11390,14 @@
                   "nullable": true,
                   "type": "string"
                 },
+                "contact_email": {
+                  "description": "The contact email value.",
+                  "type": "string"
+                },
+                "contact_name": {
+                  "description": "The contact name value.",
+                  "type": "string"
+                },
                 "created_at": {
                   "description": "The created at value.",
                   "format": "date-time",
@@ -12625,6 +12711,14 @@
                   "nullable": true,
                   "type": "string"
                 },
+                "contact_email": {
+                  "description": "The contact email value.",
+                  "type": "string"
+                },
+                "contact_name": {
+                  "description": "The contact name value.",
+                  "type": "string"
+                },
                 "created_at": {
                   "description": "The created at value.",
                   "format": "date-time",
@@ -13553,6 +13647,10 @@
                   "description": "The approval set status id value.",
                   "type": "integer"
                 },
+                "can_decide": {
+                  "description": "The can decide value.",
+                  "type": "boolean"
+                },
                 "completed_at": {
                   "description": "The completed at value.",
                   "format": "date-time",
@@ -14099,6 +14197,14 @@
                   "description": "The completed at value.",
                   "format": "date-time",
                   "nullable": true,
+                  "type": "string"
+                },
+                "contact_email": {
+                  "description": "The contact email value.",
+                  "type": "string"
+                },
+                "contact_name": {
+                  "description": "The contact name value.",
                   "type": "string"
                 },
                 "created_at": {
@@ -15317,6 +15423,14 @@
                   "nullable": true,
                   "type": "string"
                 },
+                "contact_email": {
+                  "description": "The contact email value.",
+                  "type": "string"
+                },
+                "contact_name": {
+                  "description": "The contact name value.",
+                  "type": "string"
+                },
                 "created_at": {
                   "description": "The created at value.",
                   "format": "date-time",
@@ -16326,6 +16440,14 @@
                       "description": "The completed at value.",
                       "format": "date-time",
                       "nullable": true,
+                      "type": "string"
+                    },
+                    "contact_email": {
+                      "description": "The contact email value.",
+                      "type": "string"
+                    },
+                    "contact_name": {
+                      "description": "The contact name value.",
                       "type": "string"
                     },
                     "created_at": {
@@ -17381,6 +17503,14 @@
                       "description": "The completed at value.",
                       "format": "date-time",
                       "nullable": true,
+                      "type": "string"
+                    },
+                    "contact_email": {
+                      "description": "The contact email value.",
+                      "type": "string"
+                    },
+                    "contact_name": {
+                      "description": "The contact name value.",
                       "type": "string"
                     },
                     "created_at": {
@@ -18493,6 +18623,14 @@
                     "description": "The completed at value.",
                     "format": "date-time",
                     "nullable": true,
+                    "type": "string"
+                  },
+                  "contact_email": {
+                    "description": "The contact email value.",
+                    "type": "string"
+                  },
+                  "contact_name": {
+                    "description": "The contact name value.",
                     "type": "string"
                   },
                   "created_at": {
@@ -20269,6 +20407,10 @@
                               "description": "The is required value.",
                               "type": "boolean"
                             },
+                            "placement": {
+                              "description": "The placement value.",
+                              "type": "string"
+                            },
                             "screen_id": {
                               "description": "The screen id value.",
                               "type": "integer"
@@ -20387,6 +20529,10 @@
                             "is_required": {
                               "description": "The is required value.",
                               "type": "boolean"
+                            },
+                            "placement": {
+                              "description": "The placement value.",
+                              "type": "string"
                             },
                             "screen_id": {
                               "description": "The screen id value.",
@@ -21672,6 +21818,14 @@
                   "nullable": true,
                   "type": "string"
                 },
+                "contact_email": {
+                  "description": "The contact email value.",
+                  "type": "string"
+                },
+                "contact_name": {
+                  "description": "The contact name value.",
+                  "type": "string"
+                },
                 "created_at": {
                   "description": "The created at value.",
                   "format": "date-time",
@@ -22893,6 +23047,14 @@
                 "description": "The completed at value.",
                 "format": "date-time",
                 "nullable": true,
+                "type": "string"
+              },
+              "contact_email": {
+                "description": "The contact email value.",
+                "type": "string"
+              },
+              "contact_name": {
+                "description": "The contact name value.",
                 "type": "string"
               },
               "created_at": {
@@ -24825,6 +24987,14 @@
                   "nullable": true,
                   "type": "string"
                 },
+                "contact_email": {
+                  "description": "The contact email value.",
+                  "type": "string"
+                },
+                "contact_name": {
+                  "description": "The contact name value.",
+                  "type": "string"
+                },
                 "created_at": {
                   "description": "The created at value.",
                   "format": "date-time",
@@ -25859,6 +26029,14 @@
                   "description": "The completed at value.",
                   "format": "date-time",
                   "nullable": true,
+                  "type": "string"
+                },
+                "contact_email": {
+                  "description": "The contact email value.",
+                  "type": "string"
+                },
+                "contact_name": {
+                  "description": "The contact name value.",
                   "type": "string"
                 },
                 "created_at": {
@@ -30261,6 +30439,10 @@
                         "description": "The is required value.",
                         "type": "boolean"
                       },
+                      "placement": {
+                        "description": "The placement value.",
+                        "type": "string"
+                      },
                       "screen_id": {
                         "description": "The screen id value.",
                         "type": "integer"
@@ -30311,10 +30493,14 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "pagination": {
+            "$ref": "#/components/schemas/Pagination"
           }
         },
         "required": [
-          "data"
+          "data",
+          "pagination"
         ],
         "type": "object"
       },
@@ -30363,6 +30549,10 @@
                 "is_required": {
                   "description": "The is required value.",
                   "type": "boolean"
+                },
+                "placement": {
+                  "description": "The placement value.",
+                  "type": "string"
                 },
                 "screen_id": {
                   "description": "The screen id value.",
@@ -30459,6 +30649,10 @@
                     "is_required": {
                       "description": "The is required value.",
                       "type": "boolean"
+                    },
+                    "placement": {
+                      "description": "The placement value.",
+                      "type": "string"
                     },
                     "screen_id": {
                       "description": "The screen id value.",
@@ -31764,6 +31958,10 @@
                 "description": "The created at value.",
                 "type": "string"
               },
+              "currency": {
+                "description": "The currency value.",
+                "type": "string"
+              },
               "customer_builtin_key": {
                 "description": "The customer builtin key value.",
                 "type": "string"
@@ -31819,6 +32017,7 @@
               "category_name",
               "color",
               "created_at",
+              "currency",
               "customer_name",
               "description",
               "hourly_rate",
@@ -32004,6 +32203,10 @@
                   "description": "The created at value.",
                   "type": "string"
                 },
+                "currency": {
+                  "description": "The currency value.",
+                  "type": "string"
+                },
                 "customer_builtin_key": {
                   "description": "The customer builtin key value.",
                   "type": "string"
@@ -32059,6 +32262,7 @@
                 "category_name",
                 "color",
                 "created_at",
+                "currency",
                 "customer_name",
                 "description",
                 "hourly_rate",
@@ -36267,6 +36471,28 @@
                     "nullable": true,
                     "type": "integer"
                   },
+                  "default_sort": {
+                    "description": "The default sort value.",
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "direction": {
+                          "description": "The direction value.",
+                          "type": "string"
+                        },
+                        "field": {
+                          "description": "The field value.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "direction",
+                        "field"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
                   "description": {
                     "description": "The description value.",
                     "type": "string"
@@ -36941,6 +37167,10 @@
                           "description": "The is required value.",
                           "type": "boolean"
                         },
+                        "placement": {
+                          "description": "The placement value.",
+                          "type": "string"
+                        },
                         "screen_id": {
                           "description": "The screen id value.",
                           "type": "integer"
@@ -37137,6 +37367,10 @@
                         "is_required": {
                           "description": "The is required value.",
                           "type": "boolean"
+                        },
+                        "placement": {
+                          "description": "The placement value.",
+                          "type": "string"
                         },
                         "screen_id": {
                           "description": "The screen id value.",
@@ -37848,6 +38082,10 @@
                               "is_required": {
                                 "description": "The is required value.",
                                 "type": "boolean"
+                              },
+                              "placement": {
+                                "description": "The placement value.",
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -45063,6 +45301,14 @@
                   "nullable": true,
                   "type": "string"
                 },
+                "contact_email": {
+                  "description": "The contact email value.",
+                  "type": "string"
+                },
+                "contact_name": {
+                  "description": "The contact name value.",
+                  "type": "string"
+                },
                 "created_at": {
                   "description": "The created at value.",
                   "format": "date-time",
@@ -47359,6 +47605,10 @@
                   "description": "The created at value.",
                   "type": "string"
                 },
+                "currency": {
+                  "description": "The currency value.",
+                  "type": "string"
+                },
                 "customer_builtin_key": {
                   "description": "The customer builtin key value.",
                   "type": "string"
@@ -47414,6 +47664,7 @@
                 "category_name",
                 "color",
                 "created_at",
+                "currency",
                 "customer_name",
                 "description",
                 "hourly_rate",
@@ -47678,6 +47929,14 @@
                       "description": "The completed at value.",
                       "format": "date-time",
                       "nullable": true,
+                      "type": "string"
+                    },
+                    "contact_email": {
+                      "description": "The contact email value.",
+                      "type": "string"
+                    },
+                    "contact_name": {
+                      "description": "The contact name value.",
                       "type": "string"
                     },
                     "created_at": {
@@ -48733,6 +48992,14 @@
                       "description": "The completed at value.",
                       "format": "date-time",
                       "nullable": true,
+                      "type": "string"
+                    },
+                    "contact_email": {
+                      "description": "The contact email value.",
+                      "type": "string"
+                    },
+                    "contact_name": {
+                      "description": "The contact name value.",
                       "type": "string"
                     },
                     "created_at": {
@@ -49845,6 +50112,14 @@
                     "description": "The completed at value.",
                     "format": "date-time",
                     "nullable": true,
+                    "type": "string"
+                  },
+                  "contact_email": {
+                    "description": "The contact email value.",
+                    "type": "string"
+                  },
+                  "contact_name": {
+                    "description": "The contact name value.",
                     "type": "string"
                   },
                   "created_at": {
@@ -51621,6 +51896,10 @@
                               "description": "The is required value.",
                               "type": "boolean"
                             },
+                            "placement": {
+                              "description": "The placement value.",
+                              "type": "string"
+                            },
                             "screen_id": {
                               "description": "The screen id value.",
                               "type": "integer"
@@ -51739,6 +52018,10 @@
                             "is_required": {
                               "description": "The is required value.",
                               "type": "boolean"
+                            },
+                            "placement": {
+                              "description": "The placement value.",
+                              "type": "string"
                             },
                             "screen_id": {
                               "description": "The screen id value.",
@@ -52064,6 +52347,14 @@
                 "description": "The completed at value.",
                 "format": "date-time",
                 "nullable": true,
+                "type": "string"
+              },
+              "contact_email": {
+                "description": "The contact email value.",
+                "type": "string"
+              },
+              "contact_name": {
+                "description": "The contact name value.",
                 "type": "string"
               },
               "created_at": {
@@ -53596,6 +53887,14 @@
             "minimum": 1,
             "nullable": true,
             "type": "integer"
+          },
+          "milestone_ids": {
+            "description": "Replacement milestone set. An empty array clears all milestones.",
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": "array"
           },
           "parent_id": {
             "description": "Replacement parent.",
@@ -56785,6 +57084,28 @@
                 "description": "The creator name value.",
                 "type": "string"
               },
+              "default_sort": {
+                "description": "The default sort value.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "direction": {
+                      "description": "The direction value.",
+                      "type": "string"
+                    },
+                    "field": {
+                      "description": "The field value.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "direction",
+                    "field"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "description": {
                 "description": "The description value.",
                 "type": "string"
@@ -56953,6 +57274,28 @@
               "creator_name": {
                 "description": "The creator name value.",
                 "type": "string"
+              },
+              "default_sort": {
+                "description": "The default sort value.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "direction": {
+                      "description": "The direction value.",
+                      "type": "string"
+                    },
+                    "field": {
+                      "description": "The field value.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "direction",
+                    "field"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
               },
               "description": {
                 "description": "The description value.",
@@ -58140,6 +58483,14 @@
                 "description": "The completed at value.",
                 "format": "date-time",
                 "nullable": true,
+                "type": "string"
+              },
+              "contact_email": {
+                "description": "The contact email value.",
+                "type": "string"
+              },
+              "contact_name": {
+                "description": "The contact name value.",
                 "type": "string"
               },
               "created_at": {
@@ -59355,6 +59706,14 @@
                 "description": "The completed at value.",
                 "format": "date-time",
                 "nullable": true,
+                "type": "string"
+              },
+              "contact_email": {
+                "description": "The contact email value.",
+                "type": "string"
+              },
+              "contact_name": {
+                "description": "The contact name value.",
                 "type": "string"
               },
               "created_at": {
@@ -61337,6 +61696,10 @@
                       "description": "The is required value.",
                       "type": "boolean"
                     },
+                    "placement": {
+                      "description": "The placement value.",
+                      "type": "string"
+                    },
                     "screen_id": {
                       "description": "The screen id value.",
                       "type": "integer"
@@ -61709,6 +62072,11 @@
             "nullable": true,
             "type": "string"
           },
+          "currency": {
+            "description": "The currency value.",
+            "nullable": true,
+            "type": "string"
+          },
           "customer_id": {
             "description": "The customer id value.",
             "nullable": true,
@@ -61772,6 +62140,10 @@
                 "description": "The created at value.",
                 "type": "string"
               },
+              "currency": {
+                "description": "The currency value.",
+                "type": "string"
+              },
               "customer_builtin_key": {
                 "description": "The customer builtin key value.",
                 "type": "string"
@@ -61827,6 +62199,7 @@
               "category_name",
               "color",
               "created_at",
+              "currency",
               "customer_name",
               "description",
               "hourly_rate",
@@ -67103,6 +67476,10 @@
                 "description": "The approval set status id value.",
                 "type": "integer"
               },
+              "can_decide": {
+                "description": "The can decide value.",
+                "type": "boolean"
+              },
               "completed_at": {
                 "description": "The completed at value.",
                 "format": "date-time",
@@ -67441,6 +67818,10 @@
                     "description": "The approval set status id value.",
                     "type": "integer"
                   },
+                  "can_decide": {
+                    "description": "The can decide value.",
+                    "type": "boolean"
+                  },
                   "completed_at": {
                     "description": "The completed at value.",
                     "format": "date-time",
@@ -67717,6 +68098,10 @@
                 "description": "The approval set status id value.",
                 "type": "integer"
               },
+              "can_decide": {
+                "description": "The can decide value.",
+                "type": "boolean"
+              },
               "completed_at": {
                 "description": "The completed at value.",
                 "format": "date-time",
@@ -67985,6 +68370,10 @@
                 "description": "The approval set status id value.",
                 "type": "integer"
               },
+              "can_decide": {
+                "description": "The can decide value.",
+                "type": "boolean"
+              },
               "completed_at": {
                 "description": "The completed at value.",
                 "format": "date-time",
@@ -68239,6 +68628,10 @@
               "approval_set_status_id": {
                 "description": "The approval set status id value.",
                 "type": "integer"
+              },
+              "can_decide": {
+                "description": "The can decide value.",
+                "type": "boolean"
               },
               "completed_at": {
                 "description": "The completed at value.",
@@ -70583,6 +70976,28 @@
             "description": "The creator name value.",
             "type": "string"
           },
+          "default_sort": {
+            "description": "The default sort value.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "direction": {
+                  "description": "The direction value.",
+                  "type": "string"
+                },
+                "field": {
+                  "description": "The field value.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "direction",
+                "field"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "description": {
             "description": "The description value.",
             "type": "string"
@@ -70724,6 +71139,28 @@
               "creator_name": {
                 "description": "The creator name value.",
                 "type": "string"
+              },
+              "default_sort": {
+                "description": "The default sort value.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "direction": {
+                      "description": "The direction value.",
+                      "type": "string"
+                    },
+                    "field": {
+                      "description": "The field value.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "direction",
+                    "field"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
               },
               "description": {
                 "description": "The description value.",
@@ -72033,6 +72470,10 @@
                           "is_required": {
                             "description": "The is required value.",
                             "type": "boolean"
+                          },
+                          "placement": {
+                            "description": "The placement value.",
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -72924,6 +73365,10 @@
                               "is_required": {
                                 "description": "The is required value.",
                                 "type": "boolean"
+                              },
+                              "placement": {
+                                "description": "The placement value.",
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -73877,6 +74322,10 @@
                           "is_required": {
                             "description": "The is required value.",
                             "type": "boolean"
+                          },
+                          "placement": {
+                            "description": "The placement value.",
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -75804,6 +76253,14 @@
                         "nullable": true,
                         "type": "string"
                       },
+                      "contact_email": {
+                        "description": "The contact email value.",
+                        "type": "string"
+                      },
+                      "contact_name": {
+                        "description": "The contact name value.",
+                        "type": "string"
+                      },
                       "created_at": {
                         "description": "The created at value.",
                         "format": "date-time",
@@ -76838,6 +77295,14 @@
                   "description": "The completed at value.",
                   "format": "date-time",
                   "nullable": true,
+                  "type": "string"
+                },
+                "contact_email": {
+                  "description": "The contact email value.",
+                  "type": "string"
+                },
+                "contact_name": {
+                  "description": "The contact name value.",
                   "type": "string"
                 },
                 "created_at": {
@@ -78069,6 +78534,14 @@
                       "nullable": true,
                       "type": "string"
                     },
+                    "contact_email": {
+                      "description": "The contact email value.",
+                      "type": "string"
+                    },
+                    "contact_name": {
+                      "description": "The contact name value.",
+                      "type": "string"
+                    },
                     "created_at": {
                       "description": "The created at value.",
                       "format": "date-time",
@@ -79217,6 +79690,14 @@
                       "nullable": true,
                       "type": "string"
                     },
+                    "contact_email": {
+                      "description": "The contact email value.",
+                      "type": "string"
+                    },
+                    "contact_name": {
+                      "description": "The contact name value.",
+                      "type": "string"
+                    },
                     "created_at": {
                       "description": "The created at value.",
                       "format": "date-time",
@@ -80304,6 +80785,14 @@
                         "description": "The completed at value.",
                         "format": "date-time",
                         "nullable": true,
+                        "type": "string"
+                      },
+                      "contact_email": {
+                        "description": "The contact email value.",
+                        "type": "string"
+                      },
+                      "contact_name": {
+                        "description": "The contact name value.",
                         "type": "string"
                       },
                       "created_at": {
@@ -81476,6 +81965,14 @@
                 "nullable": true,
                 "type": "string"
               },
+              "contact_email": {
+                "description": "The contact email value.",
+                "type": "string"
+              },
+              "contact_name": {
+                "description": "The contact name value.",
+                "type": "string"
+              },
               "created_at": {
                 "description": "The created at value.",
                 "format": "date-time",
@@ -82623,6 +83120,14 @@
                 "description": "The completed at value.",
                 "format": "date-time",
                 "nullable": true,
+                "type": "string"
+              },
+              "contact_email": {
+                "description": "The contact email value.",
+                "type": "string"
+              },
+              "contact_name": {
+                "description": "The contact name value.",
                 "type": "string"
               },
               "created_at": {
@@ -84162,6 +84667,14 @@
                     "description": "The completed at value.",
                     "format": "date-time",
                     "nullable": true,
+                    "type": "string"
+                  },
+                  "contact_email": {
+                    "description": "The contact email value.",
+                    "type": "string"
+                  },
+                  "contact_name": {
+                    "description": "The contact name value.",
                     "type": "string"
                   },
                   "created_at": {
@@ -85867,6 +86380,14 @@
                     "nullable": true,
                     "type": "string"
                   },
+                  "contact_email": {
+                    "description": "The contact email value.",
+                    "type": "string"
+                  },
+                  "contact_name": {
+                    "description": "The contact name value.",
+                    "type": "string"
+                  },
                   "created_at": {
                     "description": "The created at value.",
                     "format": "date-time",
@@ -87027,6 +87548,14 @@
                 "nullable": true,
                 "type": "string"
               },
+              "contact_email": {
+                "description": "The contact email value.",
+                "type": "string"
+              },
+              "contact_name": {
+                "description": "The contact name value.",
+                "type": "string"
+              },
               "created_at": {
                 "description": "The created at value.",
                 "format": "date-time",
@@ -88129,6 +88658,14 @@
                       "description": "The completed at value.",
                       "format": "date-time",
                       "nullable": true,
+                      "type": "string"
+                    },
+                    "contact_email": {
+                      "description": "The contact email value.",
+                      "type": "string"
+                    },
+                    "contact_name": {
+                      "description": "The contact name value.",
                       "type": "string"
                     },
                     "created_at": {
@@ -92178,6 +92715,10 @@
                       "description": "The is required value.",
                       "type": "boolean"
                     },
+                    "placement": {
+                      "description": "The placement value.",
+                      "type": "string"
+                    },
                     "screen_id": {
                       "description": "The screen id value.",
                       "type": "integer"
@@ -92639,6 +93180,10 @@
             "description": "The color value.",
             "type": "string"
           },
+          "currency": {
+            "description": "The currency value.",
+            "type": "string"
+          },
           "customer_id": {
             "description": "The customer id value.",
             "nullable": true,
@@ -92670,6 +93215,7 @@
         },
         "required": [
           "color",
+          "currency",
           "description",
           "hourly_rate",
           "name",
@@ -92853,6 +93399,10 @@
                 "description": "The created at value.",
                 "type": "string"
               },
+              "currency": {
+                "description": "The currency value.",
+                "type": "string"
+              },
               "customer_builtin_key": {
                 "description": "The customer builtin key value.",
                 "type": "string"
@@ -92908,6 +93458,7 @@
               "category_name",
               "color",
               "created_at",
+              "currency",
               "customer_name",
               "description",
               "hourly_rate",
@@ -95655,6 +96206,10 @@
                               "is_required": {
                                 "description": "The is required value.",
                                 "type": "boolean"
+                              },
+                              "placement": {
+                                "description": "The placement value.",
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -102951,6 +103506,10 @@
                   "description": "The is required value.",
                   "type": "boolean"
                 },
+                "placement": {
+                  "description": "The placement value.",
+                  "type": "string"
+                },
                 "screen_id": {
                   "description": "The screen id value.",
                   "type": "integer"
@@ -103020,6 +103579,10 @@
                 "is_required": {
                   "description": "The is required value.",
                   "type": "boolean"
+                },
+                "placement": {
+                  "description": "The placement value.",
+                  "type": "string"
                 },
                 "screen_id": {
                   "description": "The screen id value.",
@@ -124231,7 +124794,67 @@
       "get": {
         "description": "List screens. Results include only resources visible to the authenticated caller; collections use their documented stable order and bounds.",
         "operationId": "getScreens",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "One-based page number.",
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Maximum number of resources to return.",
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Case-insensitive substring match on screen name and description.",
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Includes each screen's configured field layout in the response.",
+            "in": "query",
+            "name": "include_fields",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Sort field; prefix with '-' for descending order.",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "enum": [
+                "name",
+                "-name",
+                "created_at",
+                "-created_at",
+                "updated_at",
+                "-updated_at"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -127047,6 +127670,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Restricts results and totals to the authenticated user's own worklogs.",
+            "in": "query",
+            "name": "mine",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -128834,6 +129467,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Restricts results to personal (true) or non-personal (false) workspaces. Omit to include both.",
+            "in": "query",
+            "name": "personal",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],

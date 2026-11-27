@@ -4,7 +4,10 @@
  * Centralizes screen list, field editing, and drag-and-drop state.
  */
 import { customFields, screens } from '../api/configuration.js';
-import { isCreateRenderableCustomFieldType } from '../utils/customFieldTypes.js';
+import {
+  isCreateRenderableCustomFieldType,
+  supportsMainColumnPlacement,
+} from '../utils/customFieldTypes.js';
 import { createSearchFilteredFields } from '../utils/fieldSearchUtils.js';
 import {
   ALWAYS_VISIBLE_SYSTEM_FIELDS,
@@ -24,6 +27,13 @@ class ScreenEditorStore extends DragStateStore {
   // === Screens List ===
   screens = $state([]);
   loading = $state(false);
+  // Server-side directory paging/search state (WI-1446 follow-up).
+  screensTotal = $state(0);
+  screensPage = $state(1);
+  screensPageSize = 50;
+  screensSearch = $state('');
+  // Guards against a slow earlier request overwriting a newer page/search.
+  #screensLoadGeneration = 0;
 
   // === Custom Fields Reference ===
   customFields = $state([]);
@@ -107,17 +117,37 @@ class ScreenEditorStore extends DragStateStore {
 
   // === Data Loading ===
 
-  async loadScreens() {
+  async loadScreens({ page = this.screensPage, search = this.screensSearch } = {}) {
+    const generation = ++this.#screensLoadGeneration;
     try {
       this.loading = true;
-      const result = await screens.getAll();
-      this.screens = result || [];
+      const document = await screens.getPage({
+        page,
+        page_size: this.screensPageSize,
+        search,
+      });
+      // A newer page/search request owns the list; drop this stale response.
+      if (generation !== this.#screensLoadGeneration) return;
+      this.screens = document?.data ?? [];
+      this.screensTotal = document?.pagination?.total_items ?? 0;
+      this.screensPage = page;
+      this.screensSearch = search;
     } catch (err) {
+      if (generation !== this.#screensLoadGeneration) return;
       console.error('Failed to load screens:', err);
       this.screens = [];
+      this.screensTotal = 0;
     } finally {
-      this.loading = false;
+      if (generation === this.#screensLoadGeneration) this.loading = false;
     }
+  }
+
+  async setScreenSearch(search) {
+    await this.loadScreens({ page: 1, search });
+  }
+
+  async setScreenPage(page) {
+    await this.loadScreens({ page, search: this.screensSearch });
   }
 
   async loadCustomFields() {
@@ -169,7 +199,11 @@ class ScreenEditorStore extends DragStateStore {
 
     try {
       await screens.delete(screen.id);
-      await this.loadScreens();
+      // Stepping back keeps the table on a populated page when the last row
+      // of the final page is removed.
+      const targetPage =
+        this.screens.length === 1 && this.screensPage > 1 ? this.screensPage - 1 : this.screensPage;
+      await this.loadScreens({ page: targetPage, search: this.screensSearch });
     } catch (err) {
       console.error('Failed to delete screen:', err);
       throw err;
@@ -284,6 +318,7 @@ class ScreenEditorStore extends DragStateStore {
       display_order: this.screenFields.length,
       is_required: fieldData.identifier === 'title',
       field_width: 'full',
+      placement: 'sidebar',
       field_name: fieldData.name,
       field_label: fieldData.name,
     };
@@ -314,6 +349,7 @@ class ScreenEditorStore extends DragStateStore {
       display_order: insertIndex,
       is_required: fieldData.identifier === 'title',
       field_width: 'full',
+      placement: 'sidebar',
       field_name: fieldData.name,
       field_label: fieldData.name,
     };
@@ -367,6 +403,27 @@ class ScreenEditorStore extends DragStateStore {
     return canSystemFieldBeRequiredOnCreate(field.field_identifier);
   }
 
+  /**
+   * Whether a screen field may render in the item detail main column. Only
+   * long-form custom fields qualify; the server enforces the same rule.
+   */
+  canFieldUseMainColumn(field) {
+    if (field?.field_type !== 'custom') return false;
+    const definition = this.customFields.find(
+      (cf) => cf.id === parseInt(field.field_identifier, 10)
+    );
+    return !!definition && supportsMainColumnPlacement(definition.field_type);
+  }
+
+  toggleFieldPlacement(index) {
+    const field = this.screenFields[index];
+    const isMain = field.placement === 'main';
+    // Allow moving a stale main-column field back, never into it.
+    if (!isMain && !this.canFieldUseMainColumn(field)) return;
+    field.placement = isMain ? 'sidebar' : 'main';
+    this.screenFields = [...this.screenFields];
+  }
+
   toggleFieldRequired(index) {
     const field = this.screenFields[index];
     // Allow clearing legacy invalid required flags, but do not allow enabling
@@ -387,6 +444,21 @@ class ScreenEditorStore extends DragStateStore {
       return getSystemFieldName(field.field_identifier);
     }
     return field.field_name || field.field_identifier;
+  }
+
+  // Concrete type of a field, used for the type icon/tooltip. Accepts both the
+  // available-field shape (type/fieldType/identifier) and the screen-field
+  // shape (field_type/field_identifier). System types come from the shared
+  // config; custom types from the loaded definitions.
+  getFieldTypeKey(field) {
+    if (!field) return '';
+    const kind = field.field_type ?? field.type;
+    const identifier = field.field_identifier ?? field.identifier;
+    if (kind === 'system') {
+      return SYSTEM_FIELDS.find((sf) => sf.identifier === identifier)?.type || 'text';
+    }
+    const definition = this.customFields.find((cf) => cf.id === parseInt(identifier, 10));
+    return definition?.field_type ?? field.fieldType ?? 'text';
   }
 
   // === Form Controls ===
@@ -416,8 +488,12 @@ class ScreenEditorStore extends DragStateStore {
   // === Full Reset ===
 
   reset() {
+    this.#screensLoadGeneration += 1;
     this.screens = [];
     this.loading = false;
+    this.screensTotal = 0;
+    this.screensPage = 1;
+    this.screensSearch = '';
     this.customFields = [];
     this.editingScreenFields = null;
     this.screenFields = [];

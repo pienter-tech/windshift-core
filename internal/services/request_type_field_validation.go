@@ -66,12 +66,48 @@ type virtualRequestField struct {
 // entered without loading options from authenticated internal APIs.
 func IsPublicFormFillableCustomFieldType(fieldType string) bool {
 	switch models.CanonicalCustomFieldType(fieldType) {
-	case "text", "textarea", "select", "multiselect", "number", "date",
-		models.CustomFieldTypeBoolean, "email", "url":
+	case "text", "textarea", "select", "multiselect", "number", "money", "date",
+		models.CustomFieldTypeBoolean, "email", "url", "richtext":
 		return true
 	default:
 		return false
 	}
+}
+
+// IsPortalFormFillableCustomFieldType is the portal's allowlist. It adds
+// reference types the portal can resolve through its own authenticated asset
+// endpoints; unauthenticated public forms stay on the narrower list.
+func IsPortalFormFillableCustomFieldType(fieldType string) bool {
+	if models.CanonicalCustomFieldType(fieldType) == "asset" {
+		return true
+	}
+	return IsPublicFormFillableCustomFieldType(fieldType)
+}
+
+// PublicFormFillableCustomFieldType selects the allowlist for the owning
+// channel: the portal list when assets are resolvable, the public list
+// otherwise.
+func PublicFormFillableCustomFieldType(allowAssets bool) func(string) bool {
+	if allowAssets {
+		return IsPortalFormFillableCustomFieldType
+	}
+	return IsPublicFormFillableCustomFieldType
+}
+
+// IsMultiAssetField reports whether an asset custom field's stored options
+// select multiple assets. Multi-asset values are lists the report CQL
+// substitution cannot express, so asset report forms exclude them.
+func IsMultiAssetField(options string) bool {
+	if strings.TrimSpace(options) == "" {
+		return false
+	}
+	var opts struct {
+		Multi bool `json:"multi"`
+	}
+	if err := json.Unmarshal([]byte(options), &opts); err != nil {
+		return false
+	}
+	return opts.Multi
 }
 
 func normalizeVirtualFieldValue(fieldID string, field virtualRequestField, raw any) (any, error) {
@@ -135,7 +171,7 @@ func normalizeVirtualFieldValue(fieldID string, field virtualRequestField, raw a
 // may be used when creating an item of itemTypeID in workspaceID. Public form
 // schemas and submissions both use this list so stale or forged field rows do
 // not expose or write fields outside the effective create screen.
-func AllowedCreateScreenCustomFieldIdentifiers(db database.Database, workspaceID, itemTypeID int) (map[string]struct{}, error) {
+func AllowedCreateScreenCustomFieldIdentifiers(db database.Database, workspaceID, itemTypeID int, allowAssets, excludeMultiAsset bool) (map[string]struct{}, error) {
 	allowed := make(map[string]struct{})
 	if workspaceID <= 0 || itemTypeID <= 0 {
 		return allowed, nil
@@ -149,7 +185,7 @@ func AllowedCreateScreenCustomFieldIdentifiers(db database.Database, workspaceID
 	}
 
 	screenRepo := repository.NewScreenRepository(db)
-	createScreenID, err := screenRepo.GetCreateScreenID(workspaceID, itemTypeID)
+	createScreenID, err := screenRepo.GetEffectiveCreateScreenID(workspaceID, itemTypeID)
 	if err != nil || createScreenID == nil {
 		return allowed, err
 	}
@@ -157,11 +193,18 @@ func AllowedCreateScreenCustomFieldIdentifiers(db database.Database, workspaceID
 	if err != nil {
 		return nil, err
 	}
+	fillable := PublicFormFillableCustomFieldType(allowAssets)
 	for _, field := range fields {
-		if field.FieldType == "custom" && field.FieldIdentifier != "" && field.FieldName != "" &&
-			IsPublicFormFillableCustomFieldType(field.CustomFieldType) {
-			allowed[field.FieldIdentifier] = struct{}{}
+		if field.FieldType != "custom" || field.FieldIdentifier == "" || field.FieldName == "" {
+			continue
 		}
+		if !fillable(field.CustomFieldType) {
+			continue
+		}
+		if excludeMultiAsset && IsMultiAssetField(field.CustomFieldOptions) {
+			continue
+		}
+		allowed[field.FieldIdentifier] = struct{}{}
 	}
 	return allowed, nil
 }
@@ -209,7 +252,7 @@ func allowedRequestTypeCustomFieldIdentifiers(ctx context.Context, db database.D
 	if !served {
 		return map[string]struct{}{}, nil
 	}
-	return AllowedCreateScreenCustomFieldIdentifiers(db, effectiveWorkspaceID, itemTypeID)
+	return AllowedCreateScreenCustomFieldIdentifiers(db, effectiveWorkspaceID, itemTypeID, channelType == "portal", false)
 }
 
 // ValidateAndSeparateRequestFields validates request type fields and separates virtual from custom fields.
@@ -245,6 +288,10 @@ func ValidateAndSeparateRequestFields(ctx context.Context, db database.Database,
 
 	virtualFields := make(map[string]virtualRequestField)
 	configuredCustomFieldIDs := make(map[string]bool)
+	// Required custom fields are re-checked after normalization: a non-empty
+	// object can normalize to nil (a money value without an amount), which the
+	// pre-normalization blank check cannot see.
+	requiredCustomFieldIDs := make(map[string]bool)
 	rows, err := db.QueryContext(ctx, `
 		SELECT rtf.field_identifier, rtf.field_type, rtf.is_required,
 		       COALESCE(rtf.virtual_field_type, ''), COALESCE(rtf.virtual_field_options, ''),
@@ -307,6 +354,7 @@ func ValidateAndSeparateRequestFields(ctx context.Context, db database.Database,
 				if models.IsBooleanCustomFieldType(customFieldType) {
 					continue
 				}
+				requiredCustomFieldIDs[fieldID] = true
 				if customFields == nil || IsBlankSubmittedField(customFields[fieldID]) {
 					return nil, fmt.Errorf("field %s is required", fieldID)
 				}
@@ -345,6 +393,11 @@ func ValidateAndSeparateRequestFields(ctx context.Context, db database.Database,
 	}
 	if err := validation.ValidateAndNormalizeCustomFieldValues(db, result.CustomFieldValues); err != nil {
 		return nil, err
+	}
+	for fieldID := range requiredCustomFieldIDs {
+		if IsBlankSubmittedField(result.CustomFieldValues[fieldID]) {
+			return nil, fmt.Errorf("field %s is required", fieldID)
+		}
 	}
 
 	return result, nil

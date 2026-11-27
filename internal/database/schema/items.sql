@@ -16,6 +16,16 @@ CREATE TABLE IF NOT EXISTS items (
 	creator_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
 	reporter_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
 	creator_portal_customer_id INTEGER REFERENCES portal_customers(id) ON DELETE SET NULL,
+	-- Unverified contact recorded for an inbound email before its sender proved
+	-- control of the address. Kept separate from creator_portal_customer_id so
+	-- a claimed From cannot make the item appear in a customer's portal or
+	-- organisation sharing (WI-2365). Cleared when the contact is verified.
+	contact_email TEXT,
+	contact_name TEXT,
+	-- Set once this ticket has issued a recipient-bound reply key (WI-2365).
+	-- Durable because the outbox row that carries the key is pruned after 90
+	-- days; the legacy (generation 0) reply fallback must never reopen.
+	reply_key_issued_at DATETIME,
 	custom_field_values TEXT,
 	virtual_field_data TEXT,
 	calendar_data TEXT,
@@ -67,18 +77,15 @@ CREATE TABLE IF NOT EXISTS items (
 	FOREIGN KEY (item_type_id) REFERENCES item_types(id) ON DELETE SET NULL,
 	FOREIGN KEY (parent_id) REFERENCES items(id) ON DELETE CASCADE,
 	FOREIGN KEY (iteration_id) REFERENCES iterations(id) ON DELETE SET NULL,
-	FOREIGN KEY (time_project_id) REFERENCES time_projects(id) ON DELETE SET NULL,
-	FOREIGN KEY (assignee_id) REFERENCES users(id) ON DELETE SET NULL,
-	FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE SET NULL,
-	FOREIGN KEY (reporter_id) REFERENCES users(id) ON DELETE SET NULL,
-	FOREIGN KEY (creator_portal_customer_id) REFERENCES portal_customers(id) ON DELETE SET NULL,
+	-- time_project_id, assignee_id, creator_id, reporter_id and
+	-- creator_portal_customer_id declare their foreign key inline above.
+	-- Existing SQLite installs keep the duplicate copies until the planned items
+	-- rebuild; fresh installs declare each relationship once.
 	UNIQUE(workspace_id, workspace_item_number)
 );
 
 -- Workspace and item type indexes
 CREATE INDEX IF NOT EXISTS idx_items_workspace_id ON items(workspace_id);
-CREATE INDEX IF NOT EXISTS idx_items_workspace_item_number ON items(workspace_id, workspace_item_number);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_items_workspace_item_number_unique ON items(workspace_id, workspace_item_number);
 CREATE INDEX IF NOT EXISTS idx_items_item_type_id ON items(item_type_id);
 
 -- Status and priority indexes
@@ -94,8 +101,11 @@ CREATE INDEX IF NOT EXISTS idx_items_creator_id ON items(creator_id);
 CREATE INDEX IF NOT EXISTS idx_items_reporter_id ON items(reporter_id);
 CREATE INDEX IF NOT EXISTS idx_items_creator_portal_customer_id ON items(creator_portal_customer_id);
 
--- Board "Bubble Mode" recency sort
-CREATE INDEX IF NOT EXISTS idx_items_workspace_last_active ON items(workspace_id, last_active_at);
+-- Board "Bubble Mode" recency sort. The list orders by the null-safe
+-- COALESCE expression, which the narrower (workspace_id, last_active_at)
+-- index cannot supply; the expression index matches the ORDER BY and the
+-- active-row predicate so page selection is an ordered index search.
+CREATE INDEX IF NOT EXISTS idx_items_workspace_activity_active ON items(workspace_id, COALESCE(last_active_at, updated_at, created_at), id) WHERE merged_into_item_id IS NULL;
 
 -- Time tracking indexes
 CREATE INDEX IF NOT EXISTS idx_items_time_project_id ON items(time_project_id);
@@ -119,6 +129,13 @@ CREATE INDEX IF NOT EXISTS idx_items_workspace_parent_rank ON items(workspace_id
 CREATE UNIQUE INDEX IF NOT EXISTS idx_items_frac_index ON items(frac_index);
 CREATE INDEX IF NOT EXISTS idx_items_workspace_frac_index ON items(workspace_id, frac_index);
 CREATE INDEX IF NOT EXISTS idx_items_workspace_parent_frac_index ON items(workspace_id, parent_id, frac_index);
+
+-- Active (unmerged) item indexes. Every list and count filters out merged
+-- duplicates, so the partial predicate keeps those rows out of the hot-path
+-- indexes and makes the workspace count and the ranked page selection
+-- index-only instead of scanning the items table.
+CREATE INDEX IF NOT EXISTS idx_items_workspace_id_active ON items(workspace_id) WHERE merged_into_item_id IS NULL;
+CREATE INDEX IF NOT EXISTS idx_items_workspace_frac_index_active ON items(workspace_id, frac_index) WHERE merged_into_item_id IS NULL;
 
 -- Durable singleton coordination state for the 0.8.5 global rank
 -- normalization. The 'legacy' phase stays admitted here only so databases

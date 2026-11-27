@@ -9,6 +9,7 @@ import (
 // last review: ser, 210426
 type SQLiteTx struct {
 	tx *sql.Tx
+	txEffectState
 }
 
 // NewSQLiteTx creates a new SQLite transaction wrapper
@@ -48,6 +49,22 @@ func (t *SQLiteTx) ExecWriteContext(ctx context.Context, query string, args ...a
 	return t.tx.ExecContext(ctx, query, toUTCArgs(args)...)
 }
 
+func (t *SQLiteTx) QueryWrite(query string, args ...any) (*sql.Rows, error) {
+	return t.tx.Query(query, toUTCArgs(args)...)
+}
+
+func (t *SQLiteTx) QueryWriteContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return t.tx.QueryContext(ctx, query, toUTCArgs(args)...)
+}
+
+func (t *SQLiteTx) QueryRowWrite(query string, args ...any) *sql.Row {
+	return t.tx.QueryRow(query, toUTCArgs(args)...)
+}
+
+func (t *SQLiteTx) QueryRowWriteContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return t.tx.QueryRowContext(ctx, query, toUTCArgs(args)...)
+}
+
 func (t *SQLiteTx) Prepare(query string) (*sql.Stmt, error) {
 	return t.tx.Prepare(query)
 }
@@ -57,16 +74,24 @@ func (t *SQLiteTx) PrepareContext(ctx context.Context, query string) (*sql.Stmt,
 }
 
 func (t *SQLiteTx) Commit() error {
-	return t.tx.Commit()
+	if err := t.tx.Commit(); err != nil {
+		t.discard()
+		return err
+	}
+	t.publish()
+	return nil
 }
 
 func (t *SQLiteTx) Rollback() error {
-	return t.tx.Rollback()
+	err := t.tx.Rollback()
+	t.discard()
+	return err
 }
 
 // PostgresTx wraps a *sql.Tx for PostgreSQL with placeholder conversion
 type PostgresTx struct {
 	tx *sql.Tx
+	txEffectState
 }
 
 // NewPostgresTx creates a new PostgreSQL transaction wrapper
@@ -114,6 +139,26 @@ func (t *PostgresTx) ExecWriteContext(ctx context.Context, query string, args ..
 	return t.tx.ExecContext(ctx, query, args...)
 }
 
+func (t *PostgresTx) QueryWrite(query string, args ...any) (*sql.Rows, error) {
+	query = ConvertPlaceholders(query)
+	return t.tx.Query(query, args...)
+}
+
+func (t *PostgresTx) QueryWriteContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	query = ConvertPlaceholders(query)
+	return t.tx.QueryContext(ctx, query, args...)
+}
+
+func (t *PostgresTx) QueryRowWrite(query string, args ...any) *sql.Row {
+	query = ConvertPlaceholders(query)
+	return t.tx.QueryRow(query, args...)
+}
+
+func (t *PostgresTx) QueryRowWriteContext(ctx context.Context, query string, args ...any) *sql.Row {
+	query = ConvertPlaceholders(query)
+	return t.tx.QueryRowContext(ctx, query, args...)
+}
+
 func (t *PostgresTx) Prepare(query string) (*sql.Stmt, error) {
 	query = ConvertPlaceholders(query)
 	return t.tx.Prepare(query)
@@ -125,9 +170,16 @@ func (t *PostgresTx) PrepareContext(ctx context.Context, query string) (*sql.Stm
 }
 
 func (t *PostgresTx) Commit() error {
-	return t.tx.Commit()
+	if err := t.tx.Commit(); err != nil {
+		t.discard()
+		return err
+	}
+	t.publish()
+	return nil
 }
 
 func (t *PostgresTx) Rollback() error {
-	return t.tx.Rollback()
+	err := t.tx.Rollback()
+	t.discard()
+	return err
 }

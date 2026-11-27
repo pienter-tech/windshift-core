@@ -810,9 +810,9 @@ func (s *ConfigSetImportService) findOrCreateScreen(ctx context.Context, tx data
 			ident = strconv.Itoa(cfID)
 		}
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO screen_fields (screen_id, field_type, field_identifier, display_order, is_required, field_width)
-			VALUES (?, ?, ?, ?, ?, ?)
-		`, id, f.FieldKind, ident, f.DisplayOrder, f.IsRequired, f.FieldWidth)
+			INSERT INTO screen_fields (screen_id, field_type, field_identifier, display_order, is_required, field_width, placement)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`, id, f.FieldKind, ident, f.DisplayOrder, f.IsRequired, f.FieldWidth, models.NormalizeScreenFieldPlacement(f.Placement))
 		if err != nil {
 			return 0, false, err
 		}
@@ -915,6 +915,8 @@ func (s *ConfigSetImportService) rewriteConditionConfigForImport(condType string
 			}
 			delete(out, "group_name")
 		}
+		s.rewriteFieldRefForImport(out, customFieldNameToID)
+	case models.ConditionTypeUserIs:
 		s.rewriteFieldRefForImport(out, customFieldNameToID)
 	case models.ConditionTypeFieldValue:
 		if name, ok := out["custom_field_name"].(string); ok && name != "" {

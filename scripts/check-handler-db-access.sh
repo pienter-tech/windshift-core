@@ -14,11 +14,12 @@ ALLOWLIST="scripts/.handler-db-access-allowlist"
 HANDLER_DIRS=(
     "internal/handlers"
     "internal/restapi/v1/handlers"
+    "internal/restapi/v2"
 )
 
 # Match direct DB methods while avoiding URL query parsing (`r.URL.Query()`).
 # Plain `.Query(...)` is only counted when it has at least one argument.
-PATTERN='\.(QueryRowContext|QueryContext|ExecWriteContext|ExecContext|QueryRow|ExecWrite|Exec|BeginTx|Begin)[[:space:]]*\(|\.Query[[:space:]]*\([[:space:]]*[^)]'
+PATTERN='\.(QueryWriteContext|QueryWrite|QueryRowWriteContext|QueryRowWrite|QueryReadContext|QueryRowReadContext|QueryRowContext|QueryContext|ExecWriteContext|ExecContext|QueryRow|ExecWrite|Exec|BeginTx|Begin)[[:space:]]*\(|\.Query[[:space:]]*\([[:space:]]*[^)]'
 violations=()
 
 while IFS= read -r file; do

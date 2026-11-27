@@ -374,6 +374,22 @@
         ]
       }
     },
+    "/admin/diagnostics/proxy-trust": {
+      "get": {
+        "description": ". Results include only resources visible to the authenticated caller; collections use their documented stable order and bounds.",
+        "parameters": [],
+        "responses": {
+          "401": {},
+          "403": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "",
+        "tags": [
+          ""
+        ]
+      }
+    },
     "/admin/groups": {
       "get": {
         "description": ". Results include only resources visible to the authenticated caller; collections use their documented stable order and bounds.",
@@ -478,6 +494,160 @@
         "summary": "",
         "tags": [
           ""
+        ]
+      }
+    },
+    "/admin/jira-csv/catalog": {
+      "get": {
+        "description": "List Jira CSV field mapping targets. Requires a system administrator session with imports enabled.",
+        "parameters": [
+          {
+            "Name": "workspace_id",
+            "In": "query",
+            "Description": "Existing destination; omit for workspace creation defaults.",
+            "Required": false,
+            "Schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "401": {},
+          "403": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "List Jira CSV field mapping targets",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/admin/jira-csv/jobs": {
+      "get": {
+        "description": "List recent Jira CSV imports. Requires a system administrator session with imports enabled.",
+        "parameters": [],
+        "responses": {
+          "401": {},
+          "403": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "List recent Jira CSV imports",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/admin/jira-csv/jobs/{job_id}": {
+      "get": {
+        "description": "Read Jira CSV import results. Requires a system administrator session with imports enabled.",
+        "parameters": [
+          {
+            "Name": "job_id",
+            "In": "path",
+            "Description": "Owned CSV import job identifier.",
+            "Required": true,
+            "Schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {},
+          "403": {},
+          "404": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "Read Jira CSV import results",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/admin/jira-csv/key": {
+      "get": {
+        "description": "Check destination workspace key availability. Requires a system administrator session with imports enabled.",
+        "parameters": [
+          {
+            "Name": "key",
+            "In": "query",
+            "Description": "Proposed new workspace key.",
+            "Required": false,
+            "Schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "401": {},
+          "403": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "Check destination workspace key availability",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/admin/jira-csv/preview": {
+      "post": {
+        "description": "Preview mapped Jira issues and comments. Requires a system administrator session with imports enabled.",
+        "parameters": [],
+        "responses": {
+          "400": {},
+          "401": {},
+          "403": {},
+          "413": {},
+          "415": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "Preview mapped Jira issues and comments",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/admin/jira-csv/start": {
+      "post": {
+        "description": "Start an offline Jira issue import. Requires a system administrator session with imports enabled.",
+        "parameters": [],
+        "responses": {
+          "400": {},
+          "401": {},
+          "403": {},
+          "409": {},
+          "413": {},
+          "415": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "Start an offline Jira issue import",
+        "tags": [
+          "Administration"
+        ]
+      }
+    },
+    "/admin/jira-csv/upload": {
+      "post": {
+        "description": "Stage a Jira CSV file. Requires a system administrator session with imports enabled.",
+        "parameters": [],
+        "responses": {
+          "400": {},
+          "401": {},
+          "403": {},
+          "413": {},
+          "415": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "Stage a Jira CSV file",
+        "tags": [
+          "Administration"
         ]
       }
     },
@@ -10460,7 +10630,67 @@
     "/screens": {
       "get": {
         "description": "List screens. Results include only resources visible to the authenticated caller; collections use their documented stable order and bounds.",
-        "parameters": [],
+        "parameters": [
+          {
+            "Name": "page",
+            "In": "query",
+            "Description": "One-based page number.",
+            "Required": false,
+            "Schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "Name": "page_size",
+            "In": "query",
+            "Description": "Maximum number of resources to return.",
+            "Required": false,
+            "Schema": {
+              "default": 50,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "Name": "search",
+            "In": "query",
+            "Description": "Case-insensitive substring match on screen name and description.",
+            "Required": false,
+            "Schema": {
+              "type": "string"
+            }
+          },
+          {
+            "Name": "include_fields",
+            "In": "query",
+            "Description": "Includes each screen's configured field layout in the response.",
+            "Required": false,
+            "Schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "Name": "sort",
+            "In": "query",
+            "Description": "Sort field; prefix with '-' for descending order.",
+            "Required": false,
+            "Schema": {
+              "enum": [
+                "name",
+                "-name",
+                "created_at",
+                "-created_at",
+                "updated_at",
+                "-updated_at"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "401": {},
           "403": {},
@@ -10907,6 +11137,178 @@
         "summary": "Get the support metrics aggregate",
         "tags": [
           "Work items"
+        ]
+      }
+    },
+    "/teams/{team_id}/working-calendars": {
+      "get": {
+        "description": "List team service-hours calendars. Results include only resources visible to the authenticated caller; collections use their documented stable order and bounds.",
+        "parameters": [
+          {
+            "Name": "team_id",
+            "In": "path",
+            "Description": "The team identifier.",
+            "Required": true,
+            "Schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "401": {},
+          "403": {},
+          "404": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "List team service-hours calendars",
+        "tags": [
+          "Teams"
+        ]
+      },
+      "post": {
+        "description": "Create team service-hours calendar. The server validates resource ownership and command preconditions before persisting changes. Unknown JSON fields are rejected when the operation accepts a body.",
+        "parameters": [
+          {
+            "Name": "team_id",
+            "In": "path",
+            "Description": "The team identifier.",
+            "Required": true,
+            "Schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "400": {},
+          "401": {},
+          "403": {},
+          "404": {},
+          "413": {},
+          "415": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "Create team service-hours calendar",
+        "tags": [
+          "Teams"
+        ]
+      }
+    },
+    "/teams/{team_id}/working-calendars/{calendar_id}": {
+      "delete": {
+        "description": "Delete team service-hours calendar. The server verifies resource ownership and deletion preconditions before removing the resource.",
+        "parameters": [
+          {
+            "Name": "team_id",
+            "In": "path",
+            "Description": "The team identifier.",
+            "Required": true,
+            "Schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "Name": "calendar_id",
+            "In": "path",
+            "Description": "The working calendar identifier.",
+            "Required": true,
+            "Schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "401": {},
+          "403": {},
+          "404": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "Delete team service-hours calendar",
+        "tags": [
+          "Teams"
+        ]
+      },
+      "put": {
+        "description": "Update team service-hours calendar. The server validates resource ownership and command preconditions before persisting changes. Unknown JSON fields are rejected when the operation accepts a body.",
+        "parameters": [
+          {
+            "Name": "team_id",
+            "In": "path",
+            "Description": "The team identifier.",
+            "Required": true,
+            "Schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "Name": "calendar_id",
+            "In": "path",
+            "Description": "The working calendar identifier.",
+            "Required": true,
+            "Schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "400": {},
+          "401": {},
+          "403": {},
+          "404": {},
+          "413": {},
+          "415": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "Update team service-hours calendar",
+        "tags": [
+          "Teams"
+        ]
+      }
+    },
+    "/teams/{team_id}/working-calendars/{calendar_id}/impact": {
+      "get": {
+        "description": "Preview team service-hours calendar edit impact. Results include only resources visible to the authenticated caller; collections use their documented stable order and bounds.",
+        "parameters": [
+          {
+            "Name": "team_id",
+            "In": "path",
+            "Description": "The team identifier.",
+            "Required": true,
+            "Schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "Name": "calendar_id",
+            "In": "path",
+            "Description": "The working calendar identifier.",
+            "Required": true,
+            "Schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "401": {},
+          "403": {},
+          "404": {},
+          "429": {},
+          "500": {}
+        },
+        "summary": "Preview team service-hours calendar edit impact",
+        "tags": [
+          "Teams"
         ]
       }
     },
@@ -11719,6 +12121,16 @@
             "Required": false,
             "Schema": {
               "type": "string"
+            }
+          },
+          {
+            "Name": "mine",
+            "In": "query",
+            "Description": "Restricts results and totals to the authenticated user's own worklogs.",
+            "Required": false,
+            "Schema": {
+              "default": false,
+              "type": "boolean"
             }
           }
         ],
@@ -12537,6 +12949,15 @@
             "Required": false,
             "Schema": {
               "type": "string"
+            }
+          },
+          {
+            "Name": "personal",
+            "In": "query",
+            "Description": "Restricts results to personal (true) or non-personal (false) workspaces. Omit to include both.",
+            "Required": false,
+            "Schema": {
+              "type": "boolean"
             }
           }
         ],

@@ -12,7 +12,7 @@ import (
 // milestone Activity source moves the milestone's last_activity_at, and that
 // milestones without activity keep it unset.
 func TestMilestoneLastActivityFollowsActivityWrites(t *testing.T) {
-	planning, db := newMilestoneReleaseTestService(t)
+	planning, db := newForkMilestoneTestService(t)
 	t.Cleanup(func() { _ = db.Close() })
 	base := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
 	at := func(hours int) time.Time { return base.Add(time.Duration(hours) * time.Hour) }
@@ -48,32 +48,32 @@ func TestMilestoneLastActivityFollowsActivityWrites(t *testing.T) {
 		}
 	}
 
-	untouched := insertGlobalMilestone(t, db, "Untouched")
-	history := insertGlobalMilestone(t, db, "History")
+	untouched := insertForkGlobalMilestone(t, db, "Untouched")
+	history := insertForkGlobalMilestone(t, db, "History")
 	if err := repository.RecordMilestoneHistory(db, repository.MilestoneHistoryEntry{
 		MilestoneID: history, UserID: &userID, FieldName: repository.MilestoneHistoryStatus,
 		OldValue: "planning", NewValue: "in-progress", ChangedAt: at(1),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	comment := insertGlobalMilestone(t, db, "Comment")
+	comment := insertForkGlobalMilestone(t, db, "Comment")
 	before := time.Now().UTC().Add(-time.Second)
 	if _, err := repository.NewMilestoneCommentRepository(db).Create(comment, userID, "hi"); err != nil {
 		t.Fatal(err)
 	}
 	// Moving an item from one milestone to another counts for both.
-	left := insertGlobalMilestone(t, db, "Left")
-	joined := insertGlobalMilestone(t, db, "Joined")
+	left := insertForkGlobalMilestone(t, db, "Left")
+	joined := insertForkGlobalMilestone(t, db, "Joined")
 	record(repository.HistoryEntry{ItemID: item(joined), FieldName: "milestones",
 		OldValue: strconv.Itoa(left), NewValue: strconv.Itoa(joined), ChangedAt: at(2)})
-	status := insertGlobalMilestone(t, db, "Status")
+	status := insertForkGlobalMilestone(t, db, "Status")
 	record(repository.HistoryEntry{ItemID: item(status), FieldName: "status_id",
 		OldValue: "1", NewValue: "2", ChangedAt: at(3)})
 	// A creation status row has no old status and is not an Activity entry.
-	created := insertGlobalMilestone(t, db, "Created")
+	created := insertForkGlobalMilestone(t, db, "Created")
 	record(repository.HistoryEntry{ItemID: item(created), FieldName: "status_id",
 		OldValueNull: true, NewValue: "1", ChangedAt: at(4)})
-	itemComment := insertGlobalMilestone(t, db, "Item comment")
+	itemComment := insertForkGlobalMilestone(t, db, "Item comment")
 	commentAt := at(5)
 	if _, err := NewCommentService(db).Create(CreateCommentParams{
 		ItemID: item(itemComment), AuthorID: userID, Content: "x", CreatedAt: &commentAt, SuppressNotifications: true,

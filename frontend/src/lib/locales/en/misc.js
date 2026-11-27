@@ -465,7 +465,7 @@ export default {
     selectAnAssetSetDesc: 'Choose an asset set from the dropdown above to view and manage assets.',
     default: 'Default',
     availableOnPortals: 'Available on portals',
-    availableOnPortalsDesc: 'Let portal visitors read assets in this set through a portal report that references it.',
+    availableOnPortalsDesc: 'Let portal visitors read assets in this set through portal reports and asset fields.',
     assetTag: 'Asset Tag',
     preview: 'Preview',
     serialNumber: 'Serial Number',
@@ -712,6 +712,7 @@ export default {
   },
 
   createModal: {
+    noParentOption: 'New work item (no parent)',
     // Type labels
     workItem: 'Work Item',
     team: 'Team',

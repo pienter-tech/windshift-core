@@ -473,7 +473,7 @@ type ItemTemplateListResponse struct {
 // /rest/api/v2/items/{item_id}/comments. The server sends the author as flat
 // joined fields (models.Comment); AuthorID is null for portal-customer
 // comments. The author fields are always written so JSON consumers can tell
-// agent comments from human ones without a missing-key default (WCORE-39).
+// agent comments from human ones without a missing-key default.
 type Comment struct {
 	ID         int       `json:"id"`
 	ItemID     int       `json:"item_id"`

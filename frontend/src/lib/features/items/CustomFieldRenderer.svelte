@@ -16,9 +16,11 @@
   import Mail from '@lucide/svelte/icons/mail';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import CheckSquare from '@lucide/svelte/icons/square-check';
+  import Banknote from '@lucide/svelte/icons/banknote';
   import ColorDot from '../../components/ColorDot.svelte';
   import Checkbox from '../../components/Checkbox.svelte';
   import Input from '../../components/Input.svelte';
+  import Select from '../../components/Select.svelte';
   import Textarea from '../../components/Textarea.svelte';
   import TruncatedFieldValue from '../../components/TruncatedFieldValue.svelte';
   import { onDestroy } from 'svelte';
@@ -29,6 +31,10 @@
   import { safeHref } from '../../utils/sanitize';
   import { customFieldLinkHref } from '../../utils/customFieldLinks.js';
   import { booleanCustomFieldChecked, isBooleanCustomFieldType } from '../../utils/customFieldTypes.js';
+  import { DEFAULT_CURRENCY, currencyOptions, formatMoney } from '../../utils/money.js';
+  import { brandStore } from '../../stores/brand.svelte.js';
+  import LazyMilkdownEditor from '../../editors/LazyMilkdownEditor.svelte';
+  import { markdownExcerpt } from '../../utils/markdownExcerpt.js';
   import {
     milestonePickerConfig as milestoneConfig,
     iterationPickerConfig as iterationConfig,
@@ -65,6 +71,9 @@
     label = null, rowTestIdPrefix = undefined,
     // Bare display hands layout to the caller: no padding, hover, or rounding.
     bare = false,
+    // Detail views ask for formatted Markdown; dense tables and lists keep the
+    // one-line excerpt. The editor always uses the Markdown editor.
+    renderRichText = false,
     // Self-editing mode: the component owns the display→editor toggle, the way
     // list cells need it. Callers that drive editing externally (item detail
     // sidebar) keep using onStartEdit + readonly and leave this off.
@@ -110,6 +119,112 @@
 
   const assetConfig = $derived(parseAssetConfig());
   const isMultiAssetField = $derived(field.field_type === 'asset' && assetConfig.multi === true);
+
+  // Money values carry their own currency as { amount, currency }. A field may
+  // pin one currency through its options; otherwise each value picks one and
+  // defaults to the instance currency.
+  const moneyPinnedCurrency = $derived.by(() => {
+    try {
+      const code = fieldOptionsObject(field.options)?.currency;
+      return typeof code === 'string' && /^[A-Za-z]{3}$/.test(code.trim())
+        ? code.trim().toUpperCase()
+        : '';
+    } catch {
+      return '';
+    }
+  });
+
+  function moneyAmount(raw) {
+    if (raw && typeof raw === 'object') {
+      const amount = /** @type {any} */ (raw).amount;
+      if (amount === null || amount === undefined || (typeof amount === 'string' && amount.trim() === '')) {
+        return '';
+      }
+      const n = Number(amount);
+      return Number.isFinite(n) ? n : '';
+    }
+    return '';
+  }
+
+  function moneyCurrency(raw) {
+    if (raw && typeof raw === 'object') {
+      const code = /** @type {any} */ (raw).currency;
+      if (typeof code === 'string' && code.trim()) return code.trim().toUpperCase();
+    }
+    return moneyPinnedCurrency || brandStore.currency || DEFAULT_CURRENCY;
+  }
+
+  // Stage the amount and currency together. Keeping them in one draft means a
+  // partially typed amount is never committed and a currency chosen before the
+  // amount survives the empty intermediate state.
+  function currentMoneyValue() {
+    const raw = draftValue !== null ? draftValue : value;
+    return { amount: moneyAmount(raw), currency: moneyCurrency(raw) };
+  }
+
+  function stageMoney(amount, currency) {
+    draftValue = { amount, currency };
+    // A new edit makes the next commit meaningful again.
+    moneyCommitted = false;
+  }
+
+  function committedMoney() {
+    const { amount, currency } = currentMoneyValue();
+    return amount === '' ? '' : { amount: Number(amount), currency };
+  }
+
+  // Compare money values structurally; null, undefined, and '' all mean empty.
+  function moneyComparable(raw) {
+    return raw === null || raw === undefined || raw === '' ? '' : JSON.stringify(raw);
+  }
+
+  // True when target is inside the editor or one of its owned popups. The
+  // currency listbox is portaled to the body, so containment alone is not
+  // enough; its trigger owns it through aria-controls/aria-owns.
+  function moneyEditorContains(node, target) {
+    if (!node || !target) return false;
+    if (node.contains(target)) return true;
+    const controls = [node, ...node.querySelectorAll('[aria-controls], [aria-owns]')];
+    return controls.some((control) =>
+      `${control.getAttribute('aria-controls') ?? ''} ${control.getAttribute('aria-owns') ?? ''}`
+        .split(/\s+/)
+        .filter(Boolean)
+        .some((id) => node.ownerDocument.getElementById(id)?.contains(target))
+    );
+  }
+
+  // Money commits as a whole on Enter, when focus leaves the compound editor,
+  // or on an outside click. The sidebar defers its save to this commit so
+  // typing never persists a partial amount, and forms receive the value before
+  // submit. The flag collapses the blur+click pair into one commit.
+  function commitMoney() {
+    if (moneyCommitted) return;
+    moneyCommitted = true;
+    const committed = committedMoney();
+    draftValue = null;
+    if (isSelfEditing) {
+      if (moneyComparable(committed) !== moneyComparable(value)) onChange(committed);
+      exitEditing();
+      return;
+    }
+    onChange(committed);
+    onCommit?.(committed);
+  }
+
+  function handleMoneyFocusOut(event) {
+    if (moneyEditorContains(event.currentTarget, event.relatedTarget)) return;
+    commitMoney();
+  }
+
+  function handleMoneyKeydown(event) {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      commitMoney();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      handleEditorCancel();
+    }
+  }
   function assetID(asset) {
     if (!asset) return null;
     const raw = asset && typeof asset === 'object' ? asset.id : asset;
@@ -218,8 +333,14 @@
       case 'number':
         const num = parseFloat(v);
         return isNaN(num) ? v : num.toString();
+      case 'money': {
+        const amount = moneyAmount(v);
+        return amount === '' ? '' : formatMoney(amount, moneyCurrency(v));
+      }
       case 'date':
         return formatDateDisplay(v);
+      case 'richtext':
+        return markdownExcerpt(v);
       default:
         return v;
     }
@@ -227,6 +348,7 @@
 
 	function hasDisplayValue() {
 	  if (value === null || value === undefined || value === '') return false;
+	  if (field.field_type === 'money' && moneyAmount(value) === '') return false;
 	  return !((field.field_type === 'multiselect' || field.field_type === 'multi_milestone') && Array.isArray(value) && value.length === 0);
 	}
 
@@ -238,6 +360,9 @@
   // References keep the rich display (avatar, asset tag) inside the row.
   const rowRichDisplay = $derived(['user', 'multi_user', 'asset'].includes(field.field_type));
   const rowValueHref = $derived(rowRichDisplay ? null : customFieldLinkHref(field.field_type, value));
+  // Rich text renders as formatted Markdown only where a caller opts in; rows,
+  // lists, and tables keep a one-line excerpt.
+  const richtextInlineDisplay = $derived(selfEditing || !renderRichText);
 
   // Icon shown when the field is empty but interactive (prompts the user).
   const fieldIcon = $derived.by(() => {
@@ -250,6 +375,7 @@
       customerorganisation: Building2,
       email: Mail,
       url: ExternalLink,
+      money: Banknote,
     }[field.field_type] ?? null;
   });
 
@@ -269,6 +395,8 @@
       case 'multiselect':
       case 'boolean':
       case 'checkbox':
+      case 'richtext':
+      case 'money':
         return renderDisplayValue();
       default:
         if (Array.isArray(v)) {
@@ -414,6 +542,14 @@
   // Free-form inputs stage keystrokes in a draft so self-editing surfaces
   // commit once (Enter/blur) instead of on every character.
   let draftValue = $state(null);
+  // Collapses the focus-out and outside-click events of one money edit into a
+  // single commit, and tracks the field id so an unkeyed each block that reuses
+  // this renderer for another field does not leak the previous draft.
+  let moneyCommitted = false;
+  let lastMoneyFieldId = null;
+  // Live handle to the richtext editor. The editor's markdown listener is
+  // debounced, so commit reads the serialized document directly.
+  let richtextEditorRef = $state(null);
 
   const isSelfEditing = $derived(selfEditing && !disabled && readonly);
   // Booleans edit in place — render the checkbox directly instead of routing
@@ -440,6 +576,19 @@
     draftValue = null;
   }
 
+  // Drop a staged draft whenever the editor is hidden or reused for a different
+  // field, so reopening or switching steps starts from the stored value. Forms
+  // keep their editor mounted, so the field-id check is what protects them.
+  $effect(() => {
+    const visible = readonly ? editorOpen : true;
+    const fieldId = field.id;
+    if (!visible || fieldId !== lastMoneyFieldId) {
+      draftValue = null;
+      moneyCommitted = false;
+    }
+    lastMoneyFieldId = fieldId;
+  });
+
   function handleActivate() {
     if (disabled) return;
     if (onStartEdit) {
@@ -447,6 +596,25 @@
       return;
     }
     if (isSelfEditing) enterEdit();
+  }
+
+  // The read-only display can contain real links (rendered rich text). A
+  // <button> wrapper would swallow their clicks, so the onStartEdit wrapper is
+  // a role="button" element and activation is skipped for interactive targets.
+  function isInteractiveTarget(event) {
+    return !!event.target?.closest?.('a[href], button, input, textarea, select');
+  }
+
+  function handleActivateClick(event) {
+    if (isInteractiveTarget(event)) return;
+    handleActivate();
+  }
+
+  function handleActivateKeydown(event) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    if (isInteractiveTarget(event)) return;
+    event.preventDefault();
+    handleActivate();
   }
 
   function handleEditorChange(newValue) {
@@ -479,6 +647,38 @@
   function stringifyValue(v) {
     if (v === null || v === undefined) return '';
     return String(v);
+  }
+
+  // Rich text edits through Milkdown, which owns the live document. Stage the
+  // draft locally and commit once on outside click so the sidebar's deferred
+  // save does not fire on every keystroke; self-editing cells only push the
+  // committed value back through onChange.
+  function handleRichtextChange(newValue) {
+    draftValue = newValue;
+    if (!isSelfEditing) onChange(newValue);
+  }
+
+  function commitRichtext() {
+    // The editor's markdownUpdated listener is debounced, so read the live
+    // document rather than the staged draft to avoid losing the last edit.
+    const committed = richtextEditorRef?.getMarkdown?.() ?? draftValue ?? value;
+    const changed = stringifyValue(committed) !== stringifyValue(value);
+    if (isSelfEditing) {
+      if (changed) onChange(committed);
+      exitEditing();
+      return;
+    }
+    // Always-edit form callers (create forms, asset browser, public forms) only
+    // listen to onChange, so publish the live document before submission. The
+    // sidebar still saves through its explicit onCommit.
+    if (changed) onChange(committed);
+    draftValue = null;
+    onCommit?.(committed);
+  }
+
+  function cancelRichtext() {
+    draftValue = null;
+    handleEditorCancel();
   }
 
   // Edit-input keystrokes: free-form fields stage a draft in self-editing
@@ -652,6 +852,28 @@
       </div>
     {:else if field.field_type === 'number'}
       <span class="tabular-nums" style="color: var(--ds-text);">{renderDisplayValue()}</span>
+    {:else if field.field_type === 'money'}
+      <span class="tabular-nums" style="color: var(--ds-text);">{renderDisplayValue()}</span>
+    {:else if field.field_type === 'richtext'}
+      {#if richtextInlineDisplay}
+        <span class={valueTruncate ? 'block min-w-0 truncate' : ''} dir="auto" style="color: var(--ds-text);">{markdownExcerpt(value)}</span>
+      {:else}
+        <div class="min-w-0 w-full" data-testid={`custom-field-display-${field.id}`}>
+          <LazyMilkdownEditor content={value} readonly={true} showToolbar={false} compact={true} allowImageUpload={false} {workspaceId} testId={`custom-field-input-${field.id}`} />
+        </div>
+      {/if}
+    {:else if field.field_type === 'textarea'}
+      <!-- Multi-line text: long-form detail views preserve the author's line
+           breaks; compact rows keep the truncated one-liner. -->
+      <span
+        class={valueTruncate
+          ? 'block min-w-0 truncate'
+          : renderRichText
+            ? 'block whitespace-pre-wrap break-words'
+            : ''}
+        dir="auto"
+        style="color: var(--ds-text);"
+      >{renderDisplayValue()}</span>
     {:else}
       <span class={valueTruncate ? 'block min-w-0 truncate' : ''} dir="auto" style="color: var(--ds-text);">{renderDisplayValue()}</span>
     {/if}
@@ -711,6 +933,73 @@
         autofocus
       />
     {/if}
+  </div>
+{/snippet}
+
+{#snippet moneyEditor()}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="flex items-center gap-2"
+    use:clickOutside
+    onclickOutside={commitMoney}
+    onfocusout={handleMoneyFocusOut}
+  >
+    <Input
+      type="number"
+      step="any"
+      value={moneyAmount(editorValue)}
+      dataTestid={`custom-field-input-${field.id}`}
+      oninput={(e) => stageMoney(e.target.value, moneyCurrency(editorValue))}
+      class="flex-1 px-3 py-2 text-sm hover:bg-ds-background-neutral-hovered focus:outline-none transition-colors bg-ds-background-input border border-ds-border rounded text-ds-text tabular-nums"
+      placeholder={t('items.enterField', { field: field.name.toLowerCase() })}
+      onkeydown={handleMoneyKeydown}
+      {disabled}
+      required={isRequired}
+      autofocus
+    />
+    {#if moneyPinnedCurrency}
+      <span class="text-sm tabular-nums" style="color: var(--ds-text-subtle);">{moneyPinnedCurrency}</span>
+    {:else}
+      <Select
+        value={moneyCurrency(editorValue)}
+        options={currencyOptions()}
+        dataTestid={`custom-field-currency-${field.id}`}
+        onchange={(code) => stageMoney(moneyAmount(editorValue), code)}
+        class="w-36"
+        menuWidth="13rem"
+        size="small"
+        searchable
+        {disabled}
+      />
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet richtextEditor()}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="w-full"
+    use:clickOutside
+    onclickOutside={commitRichtext}
+    onkeydown={(event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        cancelRichtext();
+      }
+    }}
+  >
+    <LazyMilkdownEditor
+      bind:this={richtextEditorRef}
+      content={editorValue}
+      placeholder={t('items.enterField', { field: field.name.toLowerCase() })}
+      readonly={false}
+      showToolbar={true}
+      compact={true}
+      allowImageUpload={false}
+      {workspaceId}
+      testId={`custom-field-input-${field.id}`}
+      onContentChange={handleRichtextChange}
+    />
   </div>
 {/snippet}
 
@@ -835,6 +1124,7 @@
               assetConfig.asset_set_id,
               assetConfig.cql_query || assetConfig.ql_query || '',
               search,
+              field.id,
             )
           : null}
         onSelect={(asset) => {
@@ -950,6 +1240,10 @@
       {@render freeTextEditor({ type: 'email' })}
     {:else if field.field_type === 'url'}
       {@render freeTextEditor({ type: 'url' })}
+    {:else if field.field_type === 'richtext'}
+      {@render richtextEditor()}
+    {:else if field.field_type === 'money'}
+      {@render moneyEditor()}
     {:else}
       {@render freeTextEditor()}
     {/if}
@@ -1007,7 +1301,7 @@
     </div>
   {:else}
     <div>
-      {#if (onStartEdit || isSelfEditing) && !disabled}
+      {#if isSelfEditing && !disabled}
         <button
           type="button"
           class="flex w-full min-w-0 items-center gap-2 {displayAlignment === 'end' ? 'justify-end text-right' : 'justify-start text-left'} {truncateDisplay ? 'whitespace-nowrap overflow-hidden' : ''} {bare || noPadding ? '' : 'px-3'} {bare ? '' : 'py-2'} text-sm {bare ? '' : 'hover:bg-ds-background-neutral-hovered transition-colors rounded'}"
@@ -1016,6 +1310,20 @@
         >
           {@render readOnlyContent(true)}
         </button>
+      {:else if onStartEdit && !disabled}
+        <!-- role="button" instead of <button>: the read-only content can hold
+             real links (rich text), and a button wrapper would swallow their
+             clicks. The handler skips interactive targets so links stay usable. -->
+        <div
+          role="button"
+          tabindex="0"
+          class="flex w-full min-w-0 cursor-pointer items-center gap-2 {displayAlignment === 'end' ? 'justify-end text-right' : 'justify-start text-left'} {truncateDisplay ? 'whitespace-nowrap overflow-hidden' : ''} {bare || noPadding ? '' : 'px-3'} {bare ? '' : 'py-2'} text-sm {bare ? '' : 'hover:bg-ds-background-neutral-hovered transition-colors rounded'}"
+          onclick={handleActivateClick}
+          onkeydown={handleActivateKeydown}
+          data-testid={displayTestId}
+        >
+          {@render readOnlyContent(true)}
+        </div>
       {:else}
         <div
           class="min-w-0 {displayAlignment === 'end' ? 'text-right' : ''} {truncateDisplay ? 'whitespace-nowrap overflow-hidden' : ''} {bare || noPadding ? '' : 'px-3'} {bare ? '' : 'py-2'} text-sm {disabled ? 'opacity-50' : ''}"

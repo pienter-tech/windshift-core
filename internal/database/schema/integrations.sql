@@ -15,7 +15,6 @@ CREATE TABLE IF NOT EXISTS integration_providers (
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_integration_providers_slug ON integration_providers(slug);
 CREATE INDEX IF NOT EXISTS idx_integration_providers_type ON integration_providers(provider_type);
 CREATE INDEX IF NOT EXISTS idx_integration_providers_enabled ON integration_providers(enabled);
 
@@ -31,7 +30,6 @@ CREATE TABLE IF NOT EXISTS integration_oauth_state (
 	FOREIGN KEY (provider_id) REFERENCES integration_providers(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_integration_oauth_state_state ON integration_oauth_state(state);
 CREATE INDEX IF NOT EXISTS idx_integration_oauth_state_expires ON integration_oauth_state(expires_at);
 
 -- Cleanup trigger for expired state tokens
@@ -143,7 +141,6 @@ CREATE TABLE IF NOT EXISTS todoist_task_links (
 );
 
 CREATE INDEX IF NOT EXISTS idx_todoist_task_links_user ON todoist_task_links(user_id);
-CREATE INDEX IF NOT EXISTS idx_todoist_task_links_item ON todoist_task_links(item_id);
 CREATE INDEX IF NOT EXISTS idx_todoist_task_links_todoist ON todoist_task_links(todoist_task_id);
 
 -- Zammad provider extension. Provider identity and visible item links remain
@@ -167,6 +164,10 @@ CREATE TABLE IF NOT EXISTS zammad_connections (
 	correlation_field TEXT NOT NULL DEFAULT 'windshift_item_key',
 	closed_state_ids TEXT NOT NULL DEFAULT '[]',
 	completion_status_id INTEGER,
+	-- Legacy connection-level scope. Runtime queries use action_credentials and
+	-- action_credential_workspaces; migration 20260901_zammad_canonical_workspace_scope
+	-- reads this state to backfill managed credentials. Retire only after every
+	-- supported upgrade has run that backfill (WI-2366).
 	-- migration: 20260829_zammad_integration
 	applies_to_all_workspaces BOOLEAN NOT NULL DEFAULT false,
 	last_tested_at DATETIME,
@@ -182,7 +183,9 @@ CREATE TABLE IF NOT EXISTS zammad_connections (
 
 CREATE INDEX IF NOT EXISTS idx_zammad_connections_credential ON zammad_connections(credential_id);
 
--- Workspace membership scope for connection-scoped credentials.
+-- Legacy workspace membership for connection-scoped credentials. Superseded by
+-- action_credential_workspaces; retained only for the 20260901 backfill. Retire
+-- once every supported upgrade has run it (WI-2366).
 -- migration: 20260829_zammad_integration
 CREATE TABLE IF NOT EXISTS zammad_connection_workspaces (
 	provider_id TEXT NOT NULL,

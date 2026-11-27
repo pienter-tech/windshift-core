@@ -2,37 +2,71 @@
   import { onMount, onDestroy } from 'svelte';
   import { useEventListener } from 'runed';
   import { Editor, rootCtx, defaultValueCtx, editorViewOptionsCtx, editorViewCtx, serializerCtx, remarkPluginsCtx } from '@milkdown/kit/core';
-  import { commonmark, toggleStrongCommand, toggleEmphasisCommand, wrapInBulletListCommand, wrapInOrderedListCommand, toggleInlineCodeCommand } from '@milkdown/kit/preset/commonmark';
-  import { gfm, toggleStrikethroughCommand } from '@milkdown/kit/preset/gfm';
+  import {
+    commonmark,
+    toggleStrongCommand,
+    toggleEmphasisCommand,
+    wrapInBulletListCommand,
+    wrapInOrderedListCommand,
+    toggleInlineCodeCommand,
+    wrapInHeadingCommand,
+    turnIntoTextCommand,
+    wrapInBlockquoteCommand,
+    createCodeBlockCommand,
+    insertHrCommand,
+    toggleLinkCommand,
+    updateLinkCommand
+  } from '@milkdown/kit/preset/commonmark';
+  import {
+    gfm,
+    toggleStrikethroughCommand,
+    insertTableCommand
+  } from '@milkdown/kit/preset/gfm';
+  import { tableBlock, tableBlockConfig } from '@milkdown/kit/component/table-block';
+  import { deleteTable } from '@milkdown/kit/prose/tables';
+  import { TextSelection } from '@milkdown/kit/prose/state';
+  import { lift } from '@milkdown/kit/prose/commands';
   import { listener, listenerCtx } from '@milkdown/kit/plugin/listener';
   import { clipboard } from '@milkdown/kit/plugin/clipboard';
+  import { history } from '@milkdown/kit/plugin/history';
   import { upload, uploadConfig } from '@milkdown/kit/plugin/upload';
   import { insert, callCommand } from '@milkdown/kit/utils';
   import { replaceAll } from '@milkdown/utils';
   import { nord } from '@milkdown/theme-nord';
   import '@milkdown/theme-nord/style.css';
+  import './milkdown-table-block.css';
   import { imageBlockComponent } from '@milkdown/kit/component/image-block';
   import Bold from '@lucide/svelte/icons/bold';
   import Italic from '@lucide/svelte/icons/italic';
   import Code from '@lucide/svelte/icons/code';
   import List from '@lucide/svelte/icons/list';
   import ListOrdered from '@lucide/svelte/icons/list-ordered';
+  import ListChecks from '@lucide/svelte/icons/list-checks';
   import Strikethrough from '@lucide/svelte/icons/strikethrough';
   import ImageIcon from '@lucide/svelte/icons/image';
   import IconGraph from '@tabler/icons-svelte-runes/icons/graph';
   import BookOpen from '@lucide/svelte/icons/book-open';
+  import Heading from '@lucide/svelte/icons/heading';
+  import Quote from '@lucide/svelte/icons/quote';
+  import SquareCode from '@lucide/svelte/icons/square-code';
+  import Minus from '@lucide/svelte/icons/minus';
+  import LinkIcon from '@lucide/svelte/icons/link';
+  import TableIcon from '@lucide/svelte/icons/table';
   import { getAssignableUsers, getUsers } from '../api/users.js';
   import { attachments as attachmentsApi } from '../api/misc.js';
   import { pages } from '../api/pages.js';
   import { confirm } from '../composables/useConfirm.js';
   import Tooltip from '../components/Tooltip.svelte';
   import FileInput from '../components/FileInput.svelte';
+  import DropdownMenu from '../layout/DropdownMenu.svelte';
   import MentionPicker from '../pickers/MentionPicker.svelte';
   import { mentionDecorationPlugin } from './milkdown-mention-mark.js';
   import { mentionTextFor, resolveMentionUser } from './mentionResolver.js';
-  import { linkSanitizerPlugin } from './milkdown-link-sanitizer.js';
+  import { isSafeUrl, linkSanitizerPlugin } from './milkdown-link-sanitizer.js';
   import { imageBlockerPlugin } from './milkdown-image-blocker.js';
   import { rewriteBreakHTML } from './milkdown-hardbreak.js';
+  import { taskListPlugin, toggleTaskListCommand } from './milkdown-task-list.js';
+  import { tableBlockIcons } from './milkdown-table-block-icons.js';
   import { excalidrawBlock } from './milkdown-excalidraw-block.svelte.js';
   import PageDiagramModal from '../features/pages/PageDiagramModal.svelte';
   import { highlightCodeBlocks } from './code-highlight.js';
@@ -84,7 +118,26 @@
   const effectiveEntityId = $derived(entityId || itemId);
 
   let isFocused = $state(false);
-  const toolbarVisible = $derived(showToolbar && !readonly && (!hideToolbarUntilFocus || isFocused));
+
+  // Toolbar popovers and menus live outside the editor's focus ring (the
+  // table/heading menus portal to <body>), so track their open state to keep
+  // the focus-revealed toolbar from collapsing mid-interaction.
+  let headingMenuOpen = $state(false);
+  let tableMenuOpen = $state(false);
+  let linkPopoverOpen = $state(false);
+  let linkUrl = $state('');
+  let linkError = $state('');
+  let linkEditing = $state(false);
+  let linkHasSelection = $state(false);
+  let linkInput = $state(null);
+
+  // Formatting state of the current selection, refreshed on every transaction
+  // so the toolbar can highlight the active heading and table controls.
+  let selectionContext = $state({ headingLevel: 0, inTable: false, inBlockquote: false, inCodeBlock: false, linkHref: null });
+
+  const toolbarVisible = $derived(
+    showToolbar && !readonly && (!hideToolbarUntilFocus || isFocused || headingMenuOpen || tableMenuOpen)
+  );
 
   // Blur collapses the focus-revealed toolbar, which reflows everything below
   // the editor. Hide it on a short delay instead so a click that started on a
@@ -100,6 +153,7 @@
 
   function handleEditorFocusOut(e) {
     if (e.currentTarget.contains(/** @type {Node | null} */ (e.relatedTarget))) return;
+    if (headingMenuOpen || tableMenuOpen) return;
     clearTimeout(toolbarHideTimer);
     toolbarHideTimer = setTimeout(() => {
       toolbarHideTimer = null;
@@ -115,6 +169,18 @@
 
   async function destroyEditor(target) {
     if (!target) return;
+    // Unsubscribe before teardown. The listener plugin debounces its
+    // markdownUpdated callback by 200ms and serializes the document through
+    // commonmark's paragraph serializer, which reads editorViewCtx. That timer
+    // can outlive destroy(), and once the slice is removed it throws
+    // "Context editorView not found" from inside Milkdown, before our own
+    // guarded callback gets a chance to run.
+    target.action((ctx) => {
+      if (!ctx.isInjected(listenerCtx)) return;
+      const { listeners } = ctx.get(listenerCtx);
+      listeners.markdownUpdated.length = 0;
+      listeners.updated.length = 0;
+    });
     try {
       await target.destroy();
     } catch (e) {
@@ -165,6 +231,225 @@
   function toggleOrderedList() {
     if (editor) editor.action(callCommand(wrapInOrderedListCommand.key));
   }
+
+  function toggleTaskList() {
+    if (editor) editor.action(callCommand(toggleTaskListCommand.key));
+  }
+
+  // Walk the ancestors of a selection head to find a table row. Used instead
+  // of `isInTable(state)` so the selection event can be applied directly.
+  function selectionInTable(selection) {
+    const head = selection.$head ?? selection.$from;
+    for (let depth = head.depth; depth > 0; depth -= 1) {
+      if (head.node(depth).type.spec.tableRole === 'row') return true;
+    }
+    return false;
+  }
+
+  // Read the formatting context of a selection. Defaults to the live editor
+  // selection, but the listener passes the exact selection from its event so a
+  // selection-only change cannot race a later read of the view state.
+  function refreshSelectionContext(selection = null) {
+    if (!editor) return;
+    try {
+      selectionContext = editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx);
+        const { state } = view;
+        const active = selection ?? state.selection;
+        const from = active.$from;
+        const linkType = state.schema.marks.link;
+        const linkMark = linkType ? from.marks().find((mark) => mark.type === linkType) : null;
+        let inBlockquote = false;
+        let inCodeBlock = false;
+        for (let depth = from.depth; depth > 0; depth -= 1) {
+          const name = from.node(depth).type.name;
+          if (name === 'blockquote') inBlockquote = true;
+          if (name === 'code_block') inCodeBlock = true;
+        }
+        return {
+          headingLevel: from.parent.type.name === 'heading' ? from.parent.attrs.level : 0,
+          inTable: selectionInTable(active),
+          inBlockquote,
+          inCodeBlock,
+          linkHref: linkMark?.attrs.href ?? null
+        };
+      });
+    } catch {
+      // The editor can be torn down between a transaction and this refresh.
+    }
+  }
+
+  function setHeadingLevel(level) {
+    if (!editor) return;
+    if (level === 0 || selectionContext.headingLevel === level) {
+      editor.action(callCommand(turnIntoTextCommand.key));
+    } else {
+      editor.action(callCommand(wrapInHeadingCommand.key, level));
+    }
+    refreshSelectionContext();
+  }
+
+  function toggleBlockquote() {
+    if (!editor) return;
+    if (selectionContext.inBlockquote) {
+      editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx);
+        lift(view.state, view.dispatch);
+      });
+    } else {
+      editor.action(callCommand(wrapInBlockquoteCommand.key));
+    }
+    refreshSelectionContext();
+  }
+
+  function toggleCodeBlock() {
+    if (!editor) return;
+    if (selectionContext.inCodeBlock) {
+      editor.action(callCommand(turnIntoTextCommand.key));
+    } else {
+      editor.action(callCommand(createCodeBlockCommand.key));
+    }
+    refreshSelectionContext();
+  }
+
+  function insertDivider() {
+    if (!editor) return;
+    editor.action(callCommand(insertHrCommand.key));
+    refreshSelectionContext();
+  }
+
+  function insertTable() {
+    if (!editor) return;
+    editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx);
+      const insertPos = view.state.selection.from;
+      callCommand(insertTableCommand.key, { row: 3, col: 3 })(ctx);
+      // insertTableCommand leaves the selection after the new table, which
+      // hides the table controls. Find the inserted table and put the cursor in
+      // its first cell (table > row > cell > paragraph starts three in).
+      let tablePos = -1;
+      let nearest = Infinity;
+      view.state.doc.descendants((node, pos) => {
+        if (node.type.name !== 'table') return true;
+        const distance = Math.abs(pos - insertPos);
+        if (distance < nearest) {
+          nearest = distance;
+          tablePos = pos;
+        }
+        return false;
+      });
+      if (tablePos < 0) return;
+      const selection = TextSelection.near(view.state.doc.resolve(tablePos + 3), 1);
+      view.dispatch(view.state.tr.setSelection(selection));
+    });
+    refreshSelectionContext();
+  }
+
+  function removeTable() {
+    if (!editor) return;
+    editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx);
+      deleteTable(view.state, view.dispatch);
+    });
+    refreshSelectionContext();
+  }
+
+  function openLinkPopover() {
+    if (!editor) return;
+    const info = editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx);
+      const { state } = view;
+      const { from, to } = state.selection;
+      const linkType = state.schema.marks.link;
+      let href = '';
+      if (linkType) {
+        const startMark = state.selection.$from.marks().find((mark) => mark.type === linkType);
+        if (startMark) {
+          href = startMark.attrs.href || '';
+        } else {
+          state.doc.nodesBetween(from, to === from ? to + 1 : to, (node) => {
+            const mark = linkType.isInSet(node.marks);
+            if (mark) {
+              href = mark.attrs.href || '';
+              return false;
+            }
+            return undefined;
+          });
+        }
+      }
+      return { href, hasSelection: !state.selection.empty };
+    });
+    linkEditing = !!info.href;
+    linkHasSelection = info.hasSelection;
+    linkUrl = info.href || '';
+    linkError = '';
+    linkPopoverOpen = true;
+    requestAnimationFrame(() => linkInput?.focus());
+  }
+
+  function closeLinkPopover() {
+    linkPopoverOpen = false;
+    linkError = '';
+  }
+
+  function applyLink() {
+    if (!editor) return;
+    const href = linkUrl.trim();
+    if (!href || !isSafeUrl(href)) {
+      linkError = t('editors.linkInvalid');
+      return;
+    }
+    if (linkEditing) {
+      editor.action(callCommand(updateLinkCommand.key, { href }));
+    } else if (linkHasSelection) {
+      editor.action(callCommand(toggleLinkCommand.key, { href }));
+    } else {
+      editor.action(insert(`[${href}](${href})`));
+    }
+    closeLinkPopover();
+    refreshSelectionContext();
+  }
+
+  function removeLink() {
+    if (!editor) return;
+    editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx);
+      const { state, dispatch } = view;
+      const linkType = state.schema.marks.link;
+      if (!linkType) return;
+      const { from, to } = state.selection;
+      if (from !== to) {
+        dispatch(state.tr.removeMark(from, to, linkType));
+        return;
+      }
+      // Collapsed selection: remove the mark from the surrounding link node.
+      let pos = -1;
+      state.doc.nodesBetween(from, to + 1, (node, nodePos) => {
+        if (linkType.isInSet(node.marks)) {
+          pos = nodePos;
+          return false;
+        }
+        return undefined;
+      });
+      const node = pos >= 0 ? state.doc.nodeAt(pos) : null;
+      if (node) dispatch(state.tr.removeMark(pos, pos + node.nodeSize, linkType));
+    });
+    closeLinkPopover();
+    refreshSelectionContext();
+  }
+
+  const headingMenuItems = $derived([
+    { id: 'normal', title: t('editors.headingNormal'), selected: selectionContext.headingLevel === 0, testid: 'milkdown-heading-normal', onClick: () => setHeadingLevel(0) },
+    { id: 'h1', title: t('editors.heading1'), selected: selectionContext.headingLevel === 1, testid: 'milkdown-heading-1', onClick: () => setHeadingLevel(1) },
+    { id: 'h2', title: t('editors.heading2'), selected: selectionContext.headingLevel === 2, testid: 'milkdown-heading-2', onClick: () => setHeadingLevel(2) },
+    { id: 'h3', title: t('editors.heading3'), selected: selectionContext.headingLevel === 3, testid: 'milkdown-heading-3', onClick: () => setHeadingLevel(3) }
+  ]);
+
+  const tableMenuItems = $derived([
+    { id: 'insert', title: t('editors.insertTable'), testid: 'milkdown-insert-table', onClick: insertTable },
+    { id: 'edit-divider', type: 'divider' },
+    { id: 'delete-table', title: t('editors.deleteTable'), testid: 'milkdown-delete-table', disabled: !selectionContext.inTable, onClick: removeTable }
+  ]);
 
   // Mention handling functions
   function checkForMentionTrigger(view) {
@@ -568,13 +853,22 @@
           // Detect mentions on all changes: mobile keyboards may omit keyup.
           // Overlap with desktop keyup is safe because the check only reads state.
           ctx.get(listenerCtx).updated((updateCtx) => {
-            if (readonly || disposed) return;
+            if (disposed) return;
             try {
               const view = updateCtx.get(editorViewCtx);
-              if (view) checkForMentionTrigger(view);
+              if (!view) return;
+              refreshSelectionContext();
+              if (!readonly) checkForMentionTrigger(view);
             } catch {
               // Ignore an editor view not yet ready.
             }
+          });
+          // `updated` only fires for document changes, so a click into an
+          // existing table (selection-only) would leave the toolbar context
+          // stale. Apply the selection from the event directly.
+          ctx.get(listenerCtx).selectionUpdated((_updateCtx, selection) => {
+            if (disposed) return;
+            refreshSelectionContext(selection);
           });
           // Context may not be initialized for update.
           ctx.set(editorViewOptionsCtx, {
@@ -635,15 +929,26 @@
               uploader: async () => [],
             }));
           }
+
+          // The table-block hover controls default to `+`/`-`/`=` glyphs;
+          // swap in the shared inline icon set.
+          ctx.update(tableBlockConfig.key, (config) => ({
+            ...config,
+            renderButton: (renderType) => tableBlockIcons[renderType] ?? config.renderButton(renderType),
+          }));
         })
         .config(nord)
         .use(commonmark)
         .use(gfm)
         .use(listener)
         .use(clipboard)
+        .use(history)
         .use(upload)  // Include upload in main chain per docs
         .use(imageBlockComponent)  // Enable image resizing
+        .use(tableBlock)               // Row/column hover controls and drag handles
         .use(mentionDecorationPlugin)  // Add mention chip decorations
+        .use(taskListPlugin)           // Render/toggle GFM task-list checkboxes
+        .use(toggleTaskListCommand)    // Task List toolbar command
         .use(linkSanitizerPlugin);     // Sanitize dangerous URL schemes in links/images
 
       if (enableDiagrams) {
@@ -661,6 +966,7 @@
         return;
       }
       editor = created;
+      refreshSelectionContext();
     } catch (error) {
       if (!disposed) {
         console.error('Failed to initialize Milkdown editor:', error);
@@ -796,6 +1102,19 @@
     }
   }
 
+  // Serialize the live document. The listener plugin's markdownUpdated callback
+  // is asynchronous, so callers that must observe the latest edit synchronously
+  // (commit-on-outside-click) read the document directly instead of the
+  // bindable content value.
+  export function getMarkdown() {
+    if (!editor) return content || '';
+    try {
+      return editor.action((ctx) => ctx.get(serializerCtx)(ctx.get(editorViewCtx).state.doc));
+    } catch {
+      return content || '';
+    }
+  }
+
   function togglePageLinkPicker() {
     pageLinkPickerOpen = !pageLinkPickerOpen;
     if (pageLinkPickerOpen) {
@@ -925,7 +1244,7 @@
   onfocusout={handleEditorFocusOut}
 >
   {#if toolbarVisible}
-    <div class="milkdown-toolbar" tabindex="-1" data-testid="milkdown-toolbar">
+    <div class="milkdown-toolbar" tabindex="-1" data-testid="milkdown-toolbar" data-in-table={selectionContext.inTable ? 'true' : 'false'}>
       <Tooltip content={t('editors.bold')} placement="bottom">
         {#snippet children()}
           <button type="button" class="toolbar-btn" tabindex="-1" onclick={toggleBold} aria-label={t('editors.bold')}>
@@ -955,6 +1274,59 @@
         {/snippet}
       </Tooltip>
       <div class="toolbar-divider"></div>
+      <DropdownMenu
+        triggerIcon={Heading}
+        items={headingMenuItems}
+        showChevron={false}
+        iconOnly={true}
+        placement="bottom-start"
+        triggerClass="toolbar-btn"
+        triggerIconClass="w-3.5 h-3.5"
+        triggerLabel={t('editors.heading')}
+        triggerTestid="milkdown-heading-menu"
+        bind:isOpen={headingMenuOpen}
+      />
+      <Tooltip content={t('editors.blockquote')} placement="bottom">
+        {#snippet children()}
+          <button type="button" class="toolbar-btn" class:active={selectionContext.inBlockquote} tabindex="-1" onclick={toggleBlockquote} aria-label={t('editors.blockquote')} data-testid="milkdown-blockquote">
+            <Quote size={14} />
+          </button>
+        {/snippet}
+      </Tooltip>
+      <Tooltip content={t('editors.codeBlock')} placement="bottom">
+        {#snippet children()}
+          <button type="button" class="toolbar-btn" class:active={selectionContext.inCodeBlock} tabindex="-1" onclick={toggleCodeBlock} aria-label={t('editors.codeBlock')} data-testid="milkdown-code-block">
+            <SquareCode size={14} />
+          </button>
+        {/snippet}
+      </Tooltip>
+      <Tooltip content={t('editors.divider')} placement="bottom">
+        {#snippet children()}
+          <button type="button" class="toolbar-btn" tabindex="-1" onclick={insertDivider} aria-label={t('editors.divider')} data-testid="milkdown-divider">
+            <Minus size={14} />
+          </button>
+        {/snippet}
+      </Tooltip>
+      <Tooltip content={t('common.link')} placement="bottom">
+        {#snippet children()}
+          <button type="button" class="toolbar-btn" class:active={!!selectionContext.linkHref} tabindex="-1" onclick={openLinkPopover} aria-label={t('common.link')} data-testid="milkdown-link">
+            <LinkIcon size={14} />
+          </button>
+        {/snippet}
+      </Tooltip>
+      <DropdownMenu
+        triggerIcon={TableIcon}
+        items={tableMenuItems}
+        showChevron={false}
+        iconOnly={true}
+        placement="bottom-start"
+        triggerClass="toolbar-btn"
+        triggerIconClass="w-3.5 h-3.5"
+        triggerLabel={t('editors.table')}
+        triggerTestid="milkdown-table-menu"
+        bind:isOpen={tableMenuOpen}
+      />
+      <div class="toolbar-divider"></div>
       <Tooltip content={t('editors.bulletList')} placement="bottom">
         {#snippet children()}
           <button type="button" class="toolbar-btn" tabindex="-1" onclick={toggleBulletList} aria-label={t('editors.bulletList')}>
@@ -966,6 +1338,13 @@
         {#snippet children()}
           <button type="button" class="toolbar-btn" tabindex="-1" onclick={toggleOrderedList} aria-label={t('editors.numberedList')}>
             <ListOrdered size={14} />
+          </button>
+        {/snippet}
+      </Tooltip>
+      <Tooltip content={t('editors.taskList')} placement="bottom">
+        {#snippet children()}
+          <button type="button" class="toolbar-btn" tabindex="-1" onclick={toggleTaskList} aria-label={t('editors.taskList')} data-testid="milkdown-toggle-task-list">
+            <ListChecks size={14} />
           </button>
         {/snippet}
       </Tooltip>
@@ -995,6 +1374,46 @@
             </button>
           {/snippet}
         </Tooltip>
+      {/if}
+      {#if linkPopoverOpen}
+        <!-- Inline link editor: the wrapper owns it so focus never leaves the
+             editor's focus ring. role="presentation" keeps it out of the
+             accessibility tree. -->
+        <div
+          class="link-popover"
+          role="presentation"
+          data-testid="milkdown-link-popover"
+          onclick={(e) => e.stopPropagation()}
+        >
+          <input
+            bind:this={linkInput}
+            type="text"
+            class="link-input"
+            placeholder={t('editors.linkUrlPlaceholder')}
+            bind:value={linkUrl}
+            data-testid="milkdown-link-input"
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                applyLink();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                closeLinkPopover();
+              }
+            }}
+          />
+          <button type="button" class="link-action" onclick={applyLink} data-testid="milkdown-link-apply">
+            {t('common.apply')}
+          </button>
+          {#if linkEditing}
+            <button type="button" class="link-action" onclick={removeLink} data-testid="milkdown-link-remove">
+              {t('common.remove')}
+            </button>
+          {/if}
+          {#if linkError}
+            <span class="link-error" data-testid="milkdown-link-error">{linkError}</span>
+          {/if}
+        </div>
       {/if}
     </div>
   {/if}
@@ -1155,7 +1574,9 @@
   }
 
   .milkdown-toolbar {
+    position: relative;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 2px;
     padding: 4px 8px;
@@ -1185,11 +1606,71 @@
     color: var(--ds-text);
   }
 
+  .toolbar-btn.active {
+    background: var(--ds-surface-selected);
+    color: var(--ds-text);
+  }
+
   .toolbar-divider {
     width: 1px;
     height: 16px;
     background: var(--ds-border, rgba(0, 0, 0, 0.12));
     margin: 0 4px;
+  }
+
+  .link-popover {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 8px;
+    right: 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 460px;
+    padding: 6px;
+    background: var(--ds-surface-raised, white);
+    border: 1px solid var(--ds-border, #dfe1e6);
+    border-radius: 8px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    z-index: 50;
+  }
+
+  .link-input {
+    flex: 1;
+    min-width: 0;
+    box-sizing: border-box;
+    font-size: 13px;
+    padding: 6px 8px;
+    border: 1px solid var(--ds-border, #dfe1e6);
+    border-radius: 6px;
+    background: var(--ds-background-input, white);
+    color: var(--ds-text, #172b4d);
+  }
+
+  .link-input:focus {
+    outline: none;
+    border-color: var(--ds-border-focused, #2563eb);
+  }
+
+  .link-action {
+    flex-shrink: 0;
+    font-size: 13px;
+    padding: 6px 10px;
+    border: 1px solid var(--ds-border, #dfe1e6);
+    border-radius: 6px;
+    background: var(--ds-surface, white);
+    color: var(--ds-text, #172b4d);
+    cursor: pointer;
+  }
+
+  .link-action:hover {
+    background: var(--ds-surface-hovered, #f4f5f7);
+  }
+
+  .link-error {
+    flex-shrink: 0;
+    font-size: 12px;
+    color: var(--ds-text-danger, #ae2a19);
   }
 
   .milkdown-editor {
@@ -1211,6 +1692,7 @@
   }
 
   :global(.milkdown-editor .milkdown) {
+    position: relative;
     padding: 0.75rem;
     min-height: 150px;
     /* Override Nord theme CSS variables for typography */
@@ -1224,7 +1706,18 @@
     min-height: auto;
   }
 
-  :global(.milkdown-editor.compact .milkdown) {
+  /* Readonly editors are display containers, not input fields: the surrounding
+     layout owns spacing, so drop the document's leading/trailing block margins
+     instead of stacking them on top of the container padding. */
+  :global(.milkdown-editor.readonly .ProseMirror > :first-child) {
+    margin-top: 0;
+  }
+
+  :global(.milkdown-editor.readonly .ProseMirror > :last-child) {
+    margin-bottom: 0;
+  }
+
+  :global(.milkdown-editor.compact:not(.readonly) .milkdown) {
     min-height: 80px;
   }
 
@@ -1382,16 +1875,65 @@
   }
 
   /* GFM: Task lists */
-  :global(.milkdown-editor .ProseMirror .task-list-item) {
-    display: flex;
-    align-items: flex-start;
+  :global(.milkdown-editor .ProseMirror li[data-item-type='task']) {
+    position: relative;
     list-style: none;
   }
 
-  :global(.milkdown-editor .ProseMirror .task-list-item input[type="checkbox"]) {
-    margin-right: 0.5rem;
-    margin-top: 0.25rem;
+  /* Draw the box in the list's marker gutter. Keeping the item text at the
+     same position as a bullet item means converting a bullet into a task does
+     not move the caret (WebKit restores the selection late, so fast typing
+     could otherwise land before the reflow). */
+  :global(.milkdown-editor .ProseMirror li[data-item-type='task']::before) {
+    content: '';
+    position: absolute;
+    top: 0.3rem;
+    left: -1.25rem;
+    box-sizing: border-box;
+    width: 1rem;
+    height: 1rem;
+    border: 1px solid var(--ds-border);
+    border-radius: 0.25rem;
+    background: var(--ds-surface);
+  }
+
+  :global(.milkdown-editor .ProseMirror li[data-item-type='task']::after) {
+    content: '';
+    position: absolute;
+    top: 0.48rem;
+    left: -0.91rem;
+    width: 0.3rem;
+    height: 0.55rem;
+    border: solid var(--ds-text-inverse);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+    opacity: 0;
+  }
+
+  :global(.milkdown-editor .ProseMirror li[data-item-type='task'][data-checked='true']::before) {
+    border-color: var(--ds-interactive);
+    background: var(--ds-interactive);
+  }
+
+  :global(.milkdown-editor .ProseMirror li[data-item-type='task'][data-checked='true']::after) {
+    opacity: 1;
+  }
+
+  :global(.milkdown-editor .ProseMirror li[data-item-type='task']:focus-visible) {
+    outline: none;
+  }
+
+  :global(.milkdown-editor .ProseMirror li[data-item-type='task']:focus-visible::before) {
+    outline: 2px solid var(--ds-border-focused);
+    outline-offset: 1px;
+  }
+
+  :global(.milkdown-editor:not(.readonly) .ProseMirror li[data-item-type='task']::before) {
     cursor: pointer;
+  }
+
+  :global(.milkdown-editor.readonly .ProseMirror li[data-item-type='task']::before) {
+    cursor: default;
   }
 
   /* GFM: Tables */

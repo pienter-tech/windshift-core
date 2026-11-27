@@ -35,7 +35,7 @@
     organisation = null,
     customers = [],
     filteredCount = 0,
-    displayLimit = $bindable(15),
+    loadedCount = 0,
     customerSearch = $bindable(''),
     canManage = false,
     showCreateModal = false,
@@ -298,6 +298,8 @@
                 triggerText=""
                 triggerIcon={MoreHorizontal}
                 triggerClass="p-2 rounded hover-bg transition-colors"
+                triggerLabel={t('workspaces.customers.customerActions', { name: customer.name })}
+                triggerTooltip={t('workspaces.customers.customerActions', { name: customer.name })}
                 items={buildCustomerActions(customer)}
                 align="right"
               />
@@ -310,7 +312,7 @@
       {#if hasMoreCustomers}
         <div class="p-4 border-t text-center" style="border-color: var(--ds-border);">
           <Button variant="default" onclick={onLoadMore}>
-            {t('workspaces.customers.loadMore', { count: filteredCount - displayLimit })}
+            {t('workspaces.customers.loadMore', { count: Math.max(0, filteredCount - loadedCount) })}
           </Button>
         </div>
       {/if}

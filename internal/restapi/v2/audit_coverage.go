@@ -8,6 +8,9 @@ package v2
 // request middleware flushes it. AuditService: the application service emits the
 // central audit event with the request actor. AuditExempt: reviewed exemption.
 var auditSpecRegistry = map[string]AuditKind{
+	"postAdminJiraCsvUpload":                            AuditExempt, // Upload staging does not change workspace data.
+	"postAdminJiraCsvPreview":                           AuditExempt, // Read-only preflight.
+	"postAdminJiraCsvStart":                             AuditRecorder,
 	"postWorkspacesWorkspaceIdTestCasesBulk":            AuditService,
 	"putChannelsChannelIdExperience":                    AuditService,
 	"postChannelsChannelIdBoardPlacements":              AuditService,
@@ -67,6 +70,7 @@ var auditSpecRegistry = map[string]AuditKind{
 	"deleteScreensScreenId":                                                          AuditService,
 	"deleteStatusCategoriesCategoryId":                                               AuditService,
 	"deleteStatusesStatusId":                                                         AuditService,
+	"deleteTeamsTeamIdWorkingCalendarsCalendarId":                                    AuditRecorder,
 	"deleteTimeProjectCategoriesCategoryId":                                          AuditService,
 	"deleteTimeProjectsProjectId":                                                    AuditService,
 	"deleteTimeProjectsProjectIdManagersAssignmentId":                                AuditService,
@@ -248,6 +252,7 @@ var auditSpecRegistry = map[string]AuditKind{
 	"postScreens":                                                  AuditService,
 	"postStatusCategories":                                         AuditService,
 	"postStatuses":                                                 AuditService,
+	"postTeamsTeamIdWorkingCalendars":                              AuditRecorder,
 	"postTimeProjectCategories":                                    AuditService,
 	"postTimeProjects":                                             AuditService,
 	"postTimeProjectsProjectIdManagers":                            AuditService,
@@ -321,6 +326,7 @@ var auditSpecRegistry = map[string]AuditKind{
 	"putItemsItemIdWatchersUserId":                                 AuditService,
 	"putScreensScreenIdFields":                                     AuditService,
 	"putScreensScreenIdSystemFields":                               AuditService,
+	"putTeamsTeamIdWorkingCalendarsCalendarId":                     AuditRecorder,
 	"putTimeProjectCategoriesOrder":                                AuditService,
 	"putTransitionsTransitionIdScreen":                             AuditRecorder,
 	"putWorkflowsWorkflowIdTransitions":                            AuditService,
