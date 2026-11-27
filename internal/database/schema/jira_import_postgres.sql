@@ -63,7 +63,6 @@ CREATE TABLE IF NOT EXISTS jira_import_id_mappings (
     UNIQUE(job_id, entity_type, jira_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_jira_mappings_lookup ON jira_import_id_mappings(job_id, entity_type, jira_id);
 CREATE INDEX IF NOT EXISTS idx_jira_mappings_key ON jira_import_id_mappings(job_id, jira_key);
 CREATE INDEX IF NOT EXISTS idx_jira_mappings_windshift ON jira_import_id_mappings(entity_type, windshift_id);
 
@@ -82,3 +81,8 @@ CREATE TABLE IF NOT EXISTS jira_import_user_mappings (
 
 CREATE INDEX IF NOT EXISTS idx_jira_user_mappings_job ON jira_import_user_mappings(job_id);
 CREATE INDEX IF NOT EXISTS idx_jira_user_mappings_windshift ON jira_import_user_mappings(windshift_user_id);
+-- migration: 20261212_jira_csv_people
+CREATE TABLE IF NOT EXISTS jira_csv_people (
+    source_ref TEXT PRIMARY KEY,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL
+);

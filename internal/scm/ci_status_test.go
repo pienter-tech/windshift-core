@@ -54,7 +54,7 @@ func TestGiteaCombinedCIStatusLinksTheRunThatExplainsIt(t *testing.T) {
 				if got := request.URL.EscapedPath(); got != "/api/v1/repos/pienter/app/commits/abc123/status" {
 					t.Fatalf("unexpected path: %s", got)
 				}
-				return jsonResponse(http.StatusOK, tc.body), nil
+				return forkJSONResponse(http.StatusOK, tc.body), nil
 			})
 			status, err := provider.GetCombinedCIStatus(context.Background(), "pienter", "app", "abc123")
 			if err != nil {
@@ -70,7 +70,7 @@ func TestGiteaCombinedCIStatusLinksTheRunThatExplainsIt(t *testing.T) {
 func TestGiteaCombinedCIStatusWithoutStatusesIsNone(t *testing.T) {
 	t.Parallel()
 	provider := newTestGiteaProvider(t, func(*http.Request) (*http.Response, error) {
-		return jsonResponse(http.StatusOK, `{"state":"","sha":"","total_count":0,"statuses":null}`), nil
+		return forkJSONResponse(http.StatusOK, `{"state":"","sha":"","total_count":0,"statuses":null}`), nil
 	})
 	status, err := provider.GetCombinedCIStatus(context.Background(), "pienter", "app", "abc123")
 	if err != nil || status != nil {
@@ -78,7 +78,7 @@ func TestGiteaCombinedCIStatusWithoutStatusesIsNone(t *testing.T) {
 	}
 }
 
-func newTestGiteaProvider(t *testing.T, roundTrip roundTripFunc) *GiteaProvider {
+func newTestGiteaProvider(t *testing.T, roundTrip forkRoundTripFunc) *GiteaProvider {
 	t.Helper()
 	provider, err := NewGiteaProvider(ProviderConfig{BaseURL: "https://git.example", AuthMethod: models.SCMAuthMethodPAT, PersonalAccessToken: "pat-token"})
 	if err != nil {

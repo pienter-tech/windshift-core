@@ -591,9 +591,9 @@ func (r *conformanceRepairer) repairScreens(entity *conformanceEntityPlan) error
 				ident = strconv.Itoa(cfID)
 			}
 			if err := r.exec(`
-				INSERT INTO screen_fields (screen_id, field_type, field_identifier, display_order, is_required, field_width)
-				VALUES (?, ?, ?, ?, ?, ?)
-			`, screenID, f.FieldKind, ident, f.DisplayOrder, f.IsRequired, f.FieldWidth); err != nil {
+				INSERT INTO screen_fields (screen_id, field_type, field_identifier, display_order, is_required, field_width, placement)
+				VALUES (?, ?, ?, ?, ?, ?, ?)
+			`, screenID, f.FieldKind, ident, f.DisplayOrder, f.IsRequired, f.FieldWidth, models.NormalizeScreenFieldPlacement(f.Placement)); err != nil {
 				return fmt.Errorf("restore screen fields: %w", err)
 			}
 		}
@@ -815,6 +815,8 @@ func (r *conformanceRepairer) rewriteConditionConfig(c ConfigSetTplCondition) ma
 		rewriteCustomFieldRef()
 	case models.ConditionTypeUserInGroup:
 		rewrite("group_name", "group_id", "groups", "group_name")
+		rewriteCustomFieldRef()
+	case models.ConditionTypeUserIs:
 		rewriteCustomFieldRef()
 	case models.ConditionTypeFieldValue:
 		if name, ok := out["custom_field_name"].(string); ok && name != "" {

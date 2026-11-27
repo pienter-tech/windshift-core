@@ -188,11 +188,39 @@ func (h *PortalCustomersHandler) loadPortalCustomerWithRoles(id int64) (models.P
 	return c, nil
 }
 
-// GetPortalCustomers returns a list of all portal customers
+// GetPortalCustomers returns portal customers. With a positive `limit` it
+// returns a bounded, searchable page plus total and per-organisation counts;
+// without one it preserves the legacy bounded array contract.
 func (h *PortalCustomersHandler) GetPortalCustomers(w http.ResponseWriter, r *http.Request) {
 	slog.Debug("GetPortalCustomers called", slog.String("component", "portal"))
 
-	rows, err := h.db.Query(portalCustomerBaseQuery + " ORDER BY pc.created_at DESC LIMIT 500")
+	query := r.URL.Query()
+	limit := 0
+	if parsed, err := strconv.Atoi(strings.TrimSpace(query.Get("limit"))); err == nil && parsed > 0 {
+		limit = min(parsed, 500)
+	}
+	offset := 0
+	if parsed, err := strconv.Atoi(strings.TrimSpace(query.Get("offset"))); err == nil && parsed > 0 {
+		offset = parsed
+	}
+	search := strings.TrimSpace(query.Get("search"))
+	orgID := 0
+	if parsed, err := strconv.Atoi(strings.TrimSpace(query.Get("organisation_id"))); err == nil && parsed > 0 {
+		orgID = parsed
+	}
+	unassigned := query.Get("unassigned") == "true" || query.Get("unassigned") == "1"
+
+	where, filterArgs := portalCustomerListWhere(search, orgID, unassigned)
+	sqlQuery := portalCustomerBaseQuery + where + " ORDER BY pc.created_at DESC"
+	queryArgs := append([]any(nil), filterArgs...)
+	if limit > 0 {
+		sqlQuery += " LIMIT ? OFFSET ?"
+		queryArgs = append(queryArgs, limit, offset)
+	} else {
+		sqlQuery += " LIMIT 500"
+	}
+
+	rows, err := h.db.Query(sqlQuery, queryArgs...)
 	if err != nil {
 		respondInternalError(w, r, err)
 		return
@@ -242,7 +270,89 @@ func (h *PortalCustomersHandler) GetPortalCustomers(w http.ResponseWriter, r *ht
 		customers = []models.PortalCustomer{}
 	}
 
-	respondJSONOK(w, customers)
+	if limit <= 0 {
+		respondJSONOK(w, customers)
+		return
+	}
+
+	total, err := h.countPortalCustomers(where, filterArgs)
+	if err != nil {
+		respondInternalError(w, r, err)
+		return
+	}
+	counts, err := h.portalCustomerCounts()
+	if err != nil {
+		slog.Warn("failed to load portal customer counts", slog.String("component", "portal"), slog.Any("error", err))
+		counts = map[string]any{"organisations": map[string]int64{}, "unassigned": int64(0)}
+	}
+	respondJSONOK(w, map[string]any{
+		"customers": customers,
+		"total":     total,
+		"counts":    counts,
+	})
+}
+
+// portalCustomerListWhere builds the optional filter for the customer
+// directory. Search matches name or email; organisation_id and unassigned are
+// mutually exclusive.
+func portalCustomerListWhere(search string, orgID int, unassigned bool) (whereClause string, args []any) {
+	clauses := make([]string, 0, 2)
+	args = make([]any, 0, 2)
+	if search != "" {
+		clauses = append(clauses, "(LOWER(pc.name) LIKE LOWER(?) OR LOWER(pc.email) LIKE LOWER(?))")
+		like := "%" + search + "%"
+		args = append(args, like, like)
+	}
+	if unassigned {
+		clauses = append(clauses, "pc.customer_organisation_id IS NULL")
+	} else if orgID > 0 {
+		clauses = append(clauses, "pc.customer_organisation_id = ?")
+		args = append(args, orgID)
+	}
+	if len(clauses) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func (h *PortalCustomersHandler) countPortalCustomers(where string, args []any) (int, error) {
+	var total int
+	if err := h.db.QueryRow("SELECT COUNT(*) FROM portal_customers pc"+where, args...).Scan(&total); err != nil {
+		return 0, fmt.Errorf("count portal customers: %w", err)
+	}
+	return total, nil
+}
+
+// portalCustomerCounts returns the per-organisation and unassigned customer
+// counts used by the directory navigation, independent of the current page.
+func (h *PortalCustomersHandler) portalCustomerCounts() (map[string]any, error) {
+	rows, err := h.db.Query(`
+		SELECT customer_organisation_id, COUNT(*)
+		FROM portal_customers
+		GROUP BY customer_organisation_id
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("count portal customers by organisation: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	organisations := map[string]int64{}
+	var unassigned int64
+	for rows.Next() {
+		var orgID sql.NullInt64
+		var count int64
+		if err := rows.Scan(&orgID, &count); err != nil {
+			return nil, err
+		}
+		if orgID.Valid {
+			organisations[strconv.FormatInt(orgID.Int64, 10)] = count
+		} else {
+			unassigned = count
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return map[string]any{"organisations": organisations, "unassigned": unassigned}, nil
 }
 
 // GetPortalCustomer returns a single portal customer by ID
@@ -773,6 +883,59 @@ func (h *PortalCustomersHandler) ExportPortalCustomer(w http.ResponseWriter, r *
 	_, _ = w.Write(payload)
 }
 
+// portalCustomerLifecycle is the lifecycle state both deactivation and
+// activation read before deciding whether the transition is allowed.
+type portalCustomerLifecycle struct {
+	name          string
+	email         string
+	deactivatedAt sql.NullString
+	erasedAt      sql.NullString
+}
+
+func (h *PortalCustomersHandler) loadPortalCustomerLifecycle(id int) (*portalCustomerLifecycle, error) {
+	var state portalCustomerLifecycle
+	err := h.db.QueryRow(`SELECT name, email, deactivated_at, erased_at FROM portal_customers WHERE id = ?`, id).
+		Scan(&state.name, &state.email, &state.deactivatedAt, &state.erasedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &state, nil
+}
+
+// recordPortalCustomerDeactivationAudit records the deactivation exactly once.
+// A deactivation that stamped the row and then failed mid-cleanup may be
+// retried; the retry must not duplicate the audit, and the first attempt must
+// still record it even if cleanup failed.
+func (h *PortalCustomersHandler) recordPortalCustomerDeactivationAudit(r *http.Request, currentUser *models.User, id int, name, email string) {
+	if currentUser == nil {
+		return
+	}
+	var exists bool
+	if err := h.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM audit_logs WHERE action_type = ? AND resource_id = ?)`, logger.ActionPortalCustomerDeactivate, id).Scan(&exists); err != nil {
+		slog.Warn("failed to check portal customer deactivation audit", slog.String("component", "portal"), slog.Int("customer_id", id), slog.Any("error", err))
+		return
+	}
+	if exists {
+		return
+	}
+	logAuditWithDetails(h.db, r, currentUser, logger.ActionPortalCustomerDeactivate, logger.ResourcePortalCustomer, &id, name, map[string]any{
+		"email": email,
+	})
+}
+
+// completePortalCustomerDeactivation runs the idempotent cleanup that must
+// accompany deactivation. Running it again for an already-deactivated customer
+// lets an attempt that failed mid-cleanup be retried to completion.
+func (h *PortalCustomersHandler) completePortalCustomerDeactivation(r *http.Request, id int) error {
+	// Invalidate every live session immediately; validation would refuse them
+	// anyway, but deletion removes the stored ip/user_agent access surface.
+	if _, err := h.db.ExecWrite(`DELETE FROM portal_customer_sessions WHERE portal_customer_id = ?`, id); err != nil {
+		slog.Error("failed to invalidate portal sessions on deactivation", slog.String("component", "portal"), slog.Int("customer_id", id), slog.Any("error", err))
+		return err
+	}
+	return repository.NewCustomerAccessRepository(h.db).RevokeCustomerCredentials(r.Context(), id)
+}
+
 // DeactivatePortalCustomer cuts portal access for a customer without
 // exercising the erasure right: it stamps deactivated_at, invalidates every
 // live session, and records the decision with the acting admin. All portal
@@ -789,10 +952,8 @@ func (h *PortalCustomersHandler) DeactivatePortalCustomer(w http.ResponseWriter,
 		return
 	}
 
-	var name, email string
-	var deactivatedAt, erasedAt sql.NullString
-	if err := h.db.QueryRow(`SELECT name, email, deactivated_at, erased_at FROM portal_customers WHERE id = ?`, id).
-		Scan(&name, &email, &deactivatedAt, &erasedAt); err != nil {
+	state, err := h.loadPortalCustomerLifecycle(id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			respondNotFound(w, r, "customer")
 			return
@@ -800,12 +961,20 @@ func (h *PortalCustomersHandler) DeactivatePortalCustomer(w http.ResponseWriter,
 		respondInternalError(w, r, err)
 		return
 	}
-	if deactivatedAt.Valid && deactivatedAt.String != "" {
-		respondConflict(w, r, "Portal customer is already deactivated")
+	if state.erasedAt.Valid && state.erasedAt.String != "" {
+		respondConflict(w, r, "Portal customer has been erased and cannot be deactivated")
 		return
 	}
-	if erasedAt.Valid && erasedAt.String != "" {
-		respondConflict(w, r, "Portal customer has been erased and cannot be deactivated")
+	if state.deactivatedAt.Valid && state.deactivatedAt.String != "" {
+		// A previous attempt may have stamped the row and then failed before
+		// recording the audit or revoking sessions and credentials. Record the
+		// transition once and finish the idempotent cleanup so a retry is safe.
+		h.recordPortalCustomerDeactivationAudit(r, currentUser, id, state.name, state.email)
+		if err := h.completePortalCustomerDeactivation(r, id); err != nil {
+			respondInternalError(w, r, err)
+			return
+		}
+		respondConflict(w, r, "Portal customer is already deactivated")
 		return
 	}
 
@@ -814,24 +983,12 @@ func (h *PortalCustomersHandler) DeactivatePortalCustomer(w http.ResponseWriter,
 		respondInternalError(w, r, err)
 		return
 	}
-
-	// Invalidate every live session immediately; validation would refuse
-	// them anyway, but deletion removes the stored ip/user_agent access
-	// surface right away.
-	if _, err := h.db.ExecWrite(`DELETE FROM portal_customer_sessions WHERE portal_customer_id = ?`, id); err != nil {
-		slog.Error("failed to invalidate portal sessions on deactivation", slog.String("component", "portal"), slog.Int("customer_id", id), slog.Any("error", err))
+	// Record the transition before cleanup so a failed revoke does not lose the
+	// audit; the retry path records it only if it is still missing.
+	h.recordPortalCustomerDeactivationAudit(r, currentUser, id, state.name, state.email)
+	if err := h.completePortalCustomerDeactivation(r, id); err != nil {
 		respondInternalError(w, r, err)
 		return
-	}
-	if err := repository.NewCustomerAccessRepository(h.db).RevokeCustomerCredentials(r.Context(), id); err != nil {
-		respondInternalError(w, r, err)
-		return
-	}
-
-	if currentUser != nil {
-		logAuditWithDetails(h.db, r, currentUser, logger.ActionPortalCustomerDeactivate, logger.ResourcePortalCustomer, &id, name, map[string]any{
-			"email": email,
-		})
 	}
 
 	c, err := h.loadPortalCustomerWithRoles(int64(id))
@@ -856,10 +1013,8 @@ func (h *PortalCustomersHandler) ActivatePortalCustomer(w http.ResponseWriter, r
 		return
 	}
 
-	var name, email string
-	var deactivatedAt, erasedAt sql.NullString
-	if err := h.db.QueryRow(`SELECT name, email, deactivated_at, erased_at FROM portal_customers WHERE id = ?`, id).
-		Scan(&name, &email, &deactivatedAt, &erasedAt); err != nil {
+	state, err := h.loadPortalCustomerLifecycle(id)
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			respondNotFound(w, r, "customer")
 			return
@@ -867,11 +1022,11 @@ func (h *PortalCustomersHandler) ActivatePortalCustomer(w http.ResponseWriter, r
 		respondInternalError(w, r, err)
 		return
 	}
-	if !deactivatedAt.Valid || deactivatedAt.String == "" {
+	if !state.deactivatedAt.Valid || state.deactivatedAt.String == "" {
 		respondValidationError(w, r, "Portal customer is not deactivated")
 		return
 	}
-	if erasedAt.Valid && erasedAt.String != "" {
+	if state.erasedAt.Valid && state.erasedAt.String != "" {
 		respondConflict(w, r, "Portal customer has been erased and cannot be reactivated")
 		return
 	}
@@ -887,8 +1042,8 @@ func (h *PortalCustomersHandler) ActivatePortalCustomer(w http.ResponseWriter, r
 	}
 
 	if currentUser != nil {
-		logAuditWithDetails(h.db, r, currentUser, logger.ActionPortalCustomerActivate, logger.ResourcePortalCustomer, &id, name, map[string]any{
-			"email": email,
+		logAuditWithDetails(h.db, r, currentUser, logger.ActionPortalCustomerActivate, logger.ResourcePortalCustomer, &id, state.name, map[string]any{
+			"email": state.email,
 		})
 	}
 

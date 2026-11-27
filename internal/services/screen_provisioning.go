@@ -86,6 +86,78 @@ func (s *ScreenProvisioningService) ListScreens(includeFields bool) ([]models.Sc
 	return screens, nil
 }
 
+// ListScreensPage returns one search-filtered page of screens plus the total
+// number of matches. Search matches name and description case-insensitively,
+// mirroring the workspace directory search so the admin list can page and
+// filter server-side instead of materializing every screen.
+func (s *ScreenProvisioningService) ListScreensPage(includeFields bool, search, sort string, desc bool, limit, offset int) ([]models.Screen, int, error) {
+	where := ""
+	args := make([]any, 0, 4)
+	if trimmed := strings.TrimSpace(search); trimmed != "" {
+		pattern := "%" + escapeScreenSearch(trimmed) + "%"
+		where = ` WHERE LOWER(name) LIKE LOWER(?) ESCAPE '\' OR LOWER(description) LIKE LOWER(?) ESCAPE '\'`
+		args = append(args, pattern, pattern)
+	}
+
+	var total int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM screens"+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	sortColumn := "LOWER(name)"
+	switch sort {
+	case "created_at":
+		sortColumn = "created_at"
+	case "updated_at":
+		sortColumn = "updated_at"
+	}
+	direction := " ASC"
+	if desc {
+		direction = " DESC"
+	}
+
+	query := `SELECT id, COALESCE(builtin_key, ''), name, description, created_at, updated_at FROM screens` +
+		where + " ORDER BY " + sortColumn + direction + ", id ASC LIMIT ? OFFSET ?"
+	args = append(args, limit, offset)
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var screens []models.Screen
+	for rows.Next() {
+		var screen models.Screen
+		if err := rows.Scan(&screen.ID, &screen.BuiltinKey, &screen.Name, &screen.Description, &screen.CreatedAt, &screen.UpdatedAt); err != nil {
+			return nil, 0, err
+		}
+		screens = append(screens, screen)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if screens == nil {
+		screens = []models.Screen{}
+	}
+	if includeFields {
+		fieldsByScreen, err := s.getAllScreenFields()
+		if err != nil {
+			return nil, 0, err
+		}
+		for i := range screens {
+			screens[i].Fields = ensureAlwaysVisibleScreenFields(screens[i].ID, fieldsByScreen[screens[i].ID])
+		}
+	}
+	return screens, total, nil
+}
+
+// escapeScreenSearch neutralizes LIKE wildcards in user search text so a
+// literal % or _ does not widen the match.
+func escapeScreenSearch(value string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
+}
+
 // GetScreen loads one screen with its field and system-field configuration.
 func (s *ScreenProvisioningService) GetScreen(id int) (*models.Screen, error) {
 	var screen models.Screen
@@ -132,7 +204,7 @@ func (s *ScreenProvisioningService) Create(actor AuditActor, screen *models.Scre
 
 	now := time.Now()
 	var id int64
-	err := s.db.QueryRow(`
+	err := s.db.QueryRowWrite(`
 		INSERT INTO screens (name, description, created_at, updated_at)
 		VALUES (?, ?, ?, ?) RETURNING id
 	`, screen.Name, screen.Description, now, now).Scan(&id)
@@ -245,7 +317,10 @@ func (s *ScreenProvisioningService) ReplaceScreenFields(actor AuditActor, screen
 	if err != nil {
 		return nil, err
 	}
-	fields = cleanedFields
+	fields, err = s.normalizeFieldPlacements(cleanedFields)
+	if err != nil {
+		return nil, err
+	}
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -258,11 +333,16 @@ func (s *ScreenProvisioningService) ReplaceScreenFields(actor AuditActor, screen
 	}
 	for _, field := range fields {
 		if _, err = tx.Exec(`
-			INSERT INTO screen_fields (screen_id, field_type, field_identifier, display_order, is_required, field_width)
-			VALUES (?, ?, ?, ?, ?, ?)
-		`, screenID, field.FieldType, field.FieldIdentifier, field.DisplayOrder, field.IsRequired, field.FieldWidth); err != nil {
+			INSERT INTO screen_fields (screen_id, field_type, field_identifier, display_order, is_required, field_width, placement)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`, screenID, field.FieldType, field.FieldIdentifier, field.DisplayOrder, field.IsRequired, field.FieldWidth, field.Placement); err != nil {
 			return nil, fmt.Errorf("update screen fields: %w", err)
 		}
+	}
+	// Field layout is part of the screen; bump its timestamp so the list's
+	// "Updated" column reflects field edits, not just renames.
+	if _, err = tx.Exec("UPDATE screens SET updated_at = ? WHERE id = ?", time.Now(), screenID); err != nil {
+		return nil, fmt.Errorf("update screen fields: %w", err)
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, fmt.Errorf("update screen fields: %w", err)
@@ -306,6 +386,39 @@ func (s *ScreenProvisioningService) clearLinkingRequiredFlags(fields []models.Sc
 	return fields, nil
 }
 
+// normalizeFieldPlacements keeps placement to its two values and allows the
+// main column only for long-form custom fields (multi-line and rich text).
+// Anything else falls back to the sidebar, so an API client cannot move a
+// picker or system field into the description column.
+func (s *ScreenProvisioningService) normalizeFieldPlacements(fields []models.ScreenField) ([]models.ScreenField, error) {
+	for i := range fields {
+		fields[i].Placement = models.NormalizeScreenFieldPlacement(fields[i].Placement)
+		if fields[i].Placement != models.ScreenFieldPlacementMain {
+			continue
+		}
+		fields[i].Placement = models.ScreenFieldPlacementSidebar
+		if fields[i].FieldType != "custom" {
+			continue
+		}
+		fieldID, err := strconv.Atoi(strings.TrimSpace(fields[i].FieldIdentifier))
+		if err != nil {
+			continue
+		}
+		var fieldType string
+		err = s.db.QueryRow("SELECT field_type FROM custom_field_definitions WHERE id = ?", fieldID).Scan(&fieldType)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("load custom field %d: %w", fieldID, err)
+		}
+		if models.CustomFieldTypeSupportsMainPlacement(fieldType) {
+			fields[i].Placement = models.ScreenFieldPlacementMain
+		}
+	}
+	return fields, nil
+}
+
 // ReplaceScreenSystemFields atomically replaces a screen's system-field
 // visibility configuration.
 func (s *ScreenProvisioningService) ReplaceScreenSystemFields(actor AuditActor, screenID int, systemFields []string) ([]string, error) {
@@ -342,7 +455,7 @@ func (s *ScreenProvisioningService) logScreenUpdate(actor AuditActor, screenID i
 // Helper function to get screen fields with joined data
 func (s *ScreenProvisioningService) getScreenFields(screenID int) ([]models.ScreenField, error) {
 	rows, err := s.db.Query(`
-		SELECT sf.id, sf.screen_id, sf.field_type, sf.field_identifier, sf.display_order, sf.is_required, sf.field_width,
+		SELECT sf.id, sf.screen_id, sf.field_type, sf.field_identifier, sf.display_order, sf.is_required, sf.field_width, COALESCE(sf.placement, 'sidebar'),
 		       CASE
 		           WHEN sf.field_type = 'custom' THEN cfd.name
 		           ELSE ''
@@ -372,7 +485,7 @@ func (s *ScreenProvisioningService) getScreenFields(screenID int) ([]models.Scre
 // list responses, grouped by screen ID in memory.
 func (s *ScreenProvisioningService) getAllScreenFields() (map[int][]models.ScreenField, error) {
 	rows, err := s.db.Query(`
-		SELECT sf.id, sf.screen_id, sf.field_type, sf.field_identifier, sf.display_order, sf.is_required, sf.field_width,
+		SELECT sf.id, sf.screen_id, sf.field_type, sf.field_identifier, sf.display_order, sf.is_required, sf.field_width, COALESCE(sf.placement, 'sidebar'),
 		       CASE
 		           WHEN sf.field_type = 'custom' THEN cfd.name
 		           ELSE ''
@@ -414,7 +527,7 @@ func scanScreenFields(rows *sql.Rows) ([]models.ScreenField, error) {
 		var configStr sql.NullString
 
 		err := rows.Scan(&field.ID, &field.ScreenID, &field.FieldType, &field.FieldIdentifier,
-			&field.DisplayOrder, &field.IsRequired, &field.FieldWidth,
+			&field.DisplayOrder, &field.IsRequired, &field.FieldWidth, &field.Placement,
 			&field.FieldName, &field.FieldLabel, &configStr)
 		if err != nil {
 			return nil, err
@@ -458,6 +571,7 @@ func ensureAlwaysVisibleScreenFields(screenID int, fields []models.ScreenField) 
 			FieldIdentifier: requiredField.identifier,
 			IsRequired:      requiredField.required,
 			FieldWidth:      requiredField.width,
+			Placement:       models.ScreenFieldPlacementSidebar,
 		}
 	}
 	for i := range out {

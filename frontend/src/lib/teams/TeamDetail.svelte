@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import IconPhoneCheck from '@tabler/icons-svelte-runes/icons/phone-check';
   import IconUsersGroup from '@tabler/icons-svelte-runes/icons/users-group';
   import IconUsers from '@tabler/icons-svelte-runes/icons/users';
@@ -21,7 +21,8 @@
   import OnCallTab from './OnCallTab.svelte';
   import ServiceHoursTab from './ServiceHoursTab.svelte';
 
-  let { teamId, section = 'overview' } = $props();
+  let { teamId: routeTeamId, section = 'overview' } = $props();
+  const teamId = $derived(routeTeamId);
 
   let team = $state(null);
   let myRole = $state(null);
@@ -33,28 +34,33 @@
   );
   const canEdit = $derived(hasGlobalManage || myRole === 'admin');
 
-  async function loadTeam() {
+  // Responses for a team the user has already left are dropped.
+  async function loadTeam(id = teamId) {
     loading = true;
     try {
-      team = await teams.get(Number(teamId));
+      const loaded = await teams.get(Number(id));
+      if (id !== teamId) return;
+      team = loaded;
       error = '';
     } catch (err) {
+      if (id !== teamId) return;
       error = err.message || t('teams.failedToLoad');
       team = null;
     } finally {
-      loading = false;
+      if (id === teamId) loading = false;
     }
   }
 
-  async function loadMyRole() {
+  async function loadMyRole(id = teamId) {
     const userId = $authStore.currentUser?.id;
     if (!userId) return;
     try {
       const myTeams = await teams.getTeamsForUser(userId);
-      const match = (myTeams || []).find((t) => t.id === Number(teamId));
+      if (id !== teamId) return;
+      const match = (myTeams || []).find((t) => t.id === Number(id));
       myRole = match?.role || null;
     } catch (err) {
-      myRole = null;
+      if (id === teamId) myRole = null;
     }
   }
 
@@ -67,7 +73,11 @@
     { id: 'members', label: t('teams.tabs.members'), icon: IconUsers, badge: team?.direct_member_count, testid: 'team-tab-members' },
     { id: 'groups', label: t('teams.tabs.groups'), icon: IconStack2, badge: team?.group_count, testid: 'team-tab-groups' },
     { id: 'on-call', label: t('teams.tabs.onCall'), icon: IconBellRinging, testid: 'team-tab-on-call' },
-    { id: 'service-hours', label: t('teams.tabs.serviceHours'), icon: IconClock, testid: 'team-tab-service-hours' },
+    // Service hours are a management surface: the API only serves team admins
+    // and global team managers, so the tab stays hidden for everyone else.
+    ...(canEdit
+      ? [{ id: 'service-hours', label: t('teams.tabs.serviceHours'), icon: IconClock, testid: 'team-tab-service-hours' }]
+      : []),
   ]);
 
   // svelte-ignore state_referenced_locally
@@ -76,9 +86,14 @@
     activeTab = section;
   });
 
-  onMount(() => {
-    loadTeam();
-    loadMyRole();
+  // Section changes reuse the team. A different team needs its own role.
+  $effect(() => {
+    const id = teamId;
+    myRole = null;
+    untrack(() => {
+      loadTeam(id);
+      loadMyRole(id);
+    });
   });
 
   function reload() {
@@ -103,16 +118,16 @@
     />
 
     <Tabs {tabs} bind:activeTab onTabChange={changeSection}>
-      {#if activeTab === 'overview'}
-        <OverviewTab {team} {canEdit} onUpdated={reload} />
-      {:else if activeTab === 'members'}
+      {#if activeTab === 'members'}
         <MembersTab {team} {canEdit} onUpdated={reload} />
       {:else if activeTab === 'groups'}
         <GroupsTab {team} canEdit={hasGlobalManage || myRole === 'admin'} onUpdated={reload} />
       {:else if activeTab === 'on-call'}
         <OnCallTab {team} {canEdit} />
-      {:else if activeTab === 'service-hours'}
+      {:else if activeTab === 'service-hours' && canEdit}
         <ServiceHoursTab {team} {canEdit} />
+      {:else}
+        <OverviewTab {team} {canEdit} onUpdated={reload} />
       {/if}
     </Tabs>
   {/if}

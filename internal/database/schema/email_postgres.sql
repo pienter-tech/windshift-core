@@ -18,7 +18,6 @@ CREATE TABLE IF NOT EXISTS email_providers (
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX IF NOT EXISTS idx_email_providers_slug ON email_providers(slug);
 CREATE INDEX IF NOT EXISTS idx_email_providers_type ON email_providers(type);
 CREATE INDEX IF NOT EXISTS idx_email_providers_is_enabled ON email_providers(is_enabled);
 
@@ -39,8 +38,6 @@ CREATE TABLE IF NOT EXISTS email_channel_state (
 	FOREIGN KEY (channel_id) REFERENCES channels(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_email_channel_state_channel_id ON email_channel_state(channel_id);
-
 -- Intakes (WI-1644); see email.sql for the contract.
 CREATE TABLE IF NOT EXISTS intakes (
 	id SERIAL PRIMARY KEY,
@@ -52,6 +49,8 @@ CREATE TABLE IF NOT EXISTS intakes (
 	item_type_id INTEGER,
 	rate_limit_per_hour INTEGER,
 	processing_disposition TEXT NOT NULL DEFAULT '',
+	-- sender_authentication: see email.sql for the column contract.
+	sender_authentication TEXT NOT NULL DEFAULT '',
 	send_confirmation BOOLEAN NOT NULL DEFAULT false,
 	import_existing_mail BOOLEAN NOT NULL DEFAULT false,
 	status TEXT NOT NULL DEFAULT 'enabled',
@@ -113,6 +112,8 @@ CREATE TABLE IF NOT EXISTS email_message_tracking (
 	subject TEXT,
 	item_id INTEGER,
 	comment_id INTEGER,
+	-- key_generation: see email.sql for the reply-key contract.
+	key_generation INTEGER NOT NULL DEFAULT 0,
 	-- attachments_status: see email.sql for the column contract.
 	attachments_status TEXT CHECK(attachments_status IN ('ok','partial','failed') OR attachments_status IS NULL),
 	direction TEXT DEFAULT 'inbound' CHECK(direction IN ('inbound', 'outbound')),
@@ -121,8 +122,9 @@ CREATE TABLE IF NOT EXISTS email_message_tracking (
 	uid_validity BIGINT NOT NULL DEFAULT 0,
 	rate_limited_at TIMESTAMPTZ,
 	completed_at TIMESTAMPTZ,
-	-- skipped_reason: see email.sql for the column contract.
+	-- skipped_reason/sender_auth: see email.sql for the column contract.
 	skipped_reason TEXT,
+	sender_auth TEXT,
 	processed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
 	FOREIGN KEY (channel_id) REFERENCES channels(id) ON DELETE CASCADE,
 	FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE SET NULL,
@@ -131,6 +133,7 @@ CREATE TABLE IF NOT EXISTS email_message_tracking (
 
 CREATE INDEX IF NOT EXISTS idx_email_message_tracking_channel_id ON email_message_tracking(channel_id);
 CREATE INDEX IF NOT EXISTS idx_email_message_tracking_message_id ON email_message_tracking(message_id);
+CREATE INDEX IF NOT EXISTS idx_email_message_tracking_key_generation ON email_message_tracking(key_generation);
 CREATE INDEX IF NOT EXISTS idx_email_message_tracking_in_reply_to ON email_message_tracking(in_reply_to);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_email_message_tracking_dedup ON email_message_tracking(channel_id, dedup_key);
 CREATE INDEX IF NOT EXISTS idx_email_message_tracking_sender ON email_message_tracking(from_email);
@@ -153,6 +156,8 @@ CREATE TABLE IF NOT EXISTS email_reply_outbox (
 	html_body TEXT NOT NULL,
 	text_body TEXT NOT NULL,
 	message_id TEXT NOT NULL,
+	-- key_generation: see email.sql for the reply-key contract.
+	key_generation INTEGER NOT NULL DEFAULT 0,
 	in_reply_to TEXT NOT NULL DEFAULT '',
 	references_json TEXT NOT NULL DEFAULT '[]',
 	from_email TEXT NOT NULL,
@@ -176,8 +181,16 @@ CREATE TABLE IF NOT EXISTS email_reply_outbox (
 	FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE
 );
 
+-- Covers the dispatcher query's full predicate (delivered_at, discarded_at,
+-- next_attempt_at) plus its created_at ordering.
 CREATE INDEX IF NOT EXISTS idx_email_reply_outbox_pending
-	ON email_reply_outbox(delivered_at, next_attempt_at);
+	ON email_reply_outbox(delivered_at, discarded_at, next_attempt_at, created_at);
+
+-- Reply-key lookup by Message-ID and thread assembly by item.
+CREATE INDEX IF NOT EXISTS idx_email_reply_outbox_message_id
+	ON email_reply_outbox(message_id);
+CREATE INDEX IF NOT EXISTS idx_email_reply_outbox_item_created
+	ON email_reply_outbox(item_id, created_at);
 
 -- One outbound reply per comment recipient (WI-1136).
 CREATE UNIQUE INDEX IF NOT EXISTS uq_email_reply_outbox_comment_recipient
@@ -205,6 +218,5 @@ CREATE TABLE IF NOT EXISTS email_oauth_state (
 	FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_email_oauth_state_state ON email_oauth_state(state);
 CREATE INDEX IF NOT EXISTS idx_email_oauth_state_provider_id ON email_oauth_state(provider_id);
 CREATE INDEX IF NOT EXISTS idx_email_oauth_state_expires_at ON email_oauth_state(expires_at);

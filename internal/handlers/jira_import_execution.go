@@ -25,7 +25,6 @@ import (
 
 const (
 	jiraIssueKeyFieldSourceID = "system:jira-issue-key"
-	jiraIssueKeyFieldName     = "Jira Key"
 )
 
 // executeImport runs the actual import process in the background.
@@ -2122,10 +2121,12 @@ func authoritativeJiraWorkflowEdges(
 		if explicitlyGuarded {
 			group.guardedTransitions++
 		}
-		// Do not turn incomplete source visibility into a synthetic deny rule.
-		// Only a guard that Jira explicitly reports should require review.
-		reviewLocked := explicitlyGuarded
 		guards := mapJiraWorkflowGuards(transition.Guards, principals)
+		// When the source exposes guard descriptors, the mapper decides what to
+		// recreate and what still needs review, so raw counts do not lock anything
+		// on their own. Counts-only sources (the designer API) keep the whole
+		// transition locked because the guard kind is unknown.
+		reviewLocked := explicitlyGuarded && len(transition.Guards) == 0
 		toStatusID, ok := statusMap[transition.ToStatusID]
 		if !ok {
 			continue
@@ -2431,17 +2432,36 @@ func (h *JiraImportHandler) ensureJiraIterations(ctx context.Context, jobID stri
 			}
 			seen[sprintID] = struct{}{}
 
-			iterationID, ok := h.ensureJiraSprintIteration(workspaceID, typeID, sprint)
+			iterationID, created, ok := h.ensureJiraSprintIteration(workspaceID, typeID, sprint)
 			if !ok {
 				slog.Warn("Skipping Jira sprint without usable dates",
 					slog.String("component", "jira"),
 					slog.String("project", projectKey),
 					slog.Int("sprintID", sprint.ID),
 					slog.String("sprint", sprint.Name))
+				// Surface the skip in import results instead of only the log, so a
+				// sprint without dates is reported as not imported rather than
+				// silently disappearing (WI-2200).
+				if err := h.recordMapping(jobID, "fidelity_finding", fmt.Sprintf("sprint:%d", sprint.ID),
+					fmt.Sprintf("Jira sprint %q (ID %d) was not imported because it has no usable start or end date.", sprint.Name, sprint.ID),
+					0, map[string]any{
+						"code":             "jira_sprint_missing_dates",
+						"severity":         "warning",
+						"disposition":      "not_imported",
+						"jira_sprint_id":   sprint.ID,
+						"jira_sprint_name": sprint.Name,
+					}); err != nil {
+					return nil, fmt.Errorf("record skipped Jira sprint: %w", err)
+				}
 				continue
 			}
 			result[sprintID] = iterationID
+			action := "create"
+			if !created {
+				action = "reuse_existing"
+			}
 			if err := h.recordMapping(jobID, "iteration", sprintID, sprint.Name, iterationID, map[string]any{
+				"action":          action,
 				"jira_board_id":   board.ID,
 				"jira_board_name": board.Name,
 				"jira_state":      sprint.State,
@@ -2462,7 +2482,7 @@ func (h *JiraImportHandler) ensureIterationType(name, color, description string)
 	return h.imports.EnsureIterationType(name, color, description)
 }
 
-func (h *JiraImportHandler) ensureJiraSprintIteration(workspaceID, typeID int, sprint jira.JiraSprint) (int, bool) {
+func (h *JiraImportHandler) ensureJiraSprintIteration(workspaceID, typeID int, sprint jira.JiraSprint) (iterationID int, created, ok bool) {
 	return h.imports.EnsureSprintIteration(workspaceID, typeID, sprint)
 }
 
@@ -2963,15 +2983,7 @@ func addJiraCustomFieldConfigurationMetadata(
 // backwards compatibility, but underscore metadata is not a declared custom
 // field and therefore is not addressable by name in QL.
 func (h *JiraImportHandler) ensureJiraIssueKeyCustomField(jobID string) (int, error) {
-	const description = "Original Jira issue key. Automatically populated by Jira import and queryable as `cf_Jira Key`."
-	names := []string{jiraIssueKeyFieldName, "Imported Jira Key"}
-	for suffix := 2; suffix <= 10; suffix++ {
-		names = append(names, fmt.Sprintf("Imported Jira Key %d", suffix))
-	}
-
-	fieldID, name, created, err := h.imports.EnsureIssueKeyField(
-		names, description, string(jira.FieldTypeText),
-	)
+	fieldID, name, created, err := h.imports.EnsureSearchableIssueKey()
 	if err != nil {
 		return 0, fmt.Errorf("ensure Jira Key custom field: %w", err)
 	}
@@ -3079,33 +3091,39 @@ func (h *JiraImportHandler) ensureStatuses(_ context.Context, jobID string, mapp
 			categoryID = 3
 		}
 
-		// Check if status already exists by name
-		existing, err := h.imports.FindStatus(m.JiraName)
+		// Check if a status with the same name exists. A same-named status in a
+		// different category is a different status; reusing it would silently
+		// apply the first import's category (WI-1178), so use a category-qualified
+		// name that stays idempotent on re-import.
+		statusName := m.JiraName
+		existing, err := h.imports.FindStatus(statusName)
+		if err == nil && existing.CategoryID != categoryID {
+			statusName = fmt.Sprintf("%s (%s)", m.JiraName, windshiftStatusCategoryName(categoryID))
+			existing, err = h.imports.FindStatus(statusName)
+		}
 		if err == nil {
 			existingID := existing.ID
 			// Status exists, use existing ID
 			for _, jiraID := range m.JiraIDs {
 				result[jiraID] = existingID
 			}
-			if len(m.JiraIDs) > 0 {
-				if err := h.recordMapping(jobID, "status", m.JiraIDs[0], m.JiraName, existingID, map[string]any{
-					"action":      "reuse_existing",
-					"was_created": false,
-				}); err != nil {
-					return nil, fmt.Errorf("record Jira status mapping: %w", err)
-				}
+			if err := h.recordEntityMappings(jobID, "status", m.JiraIDs, statusName, existingID, map[string]any{
+				"action":      "reuse_existing",
+				"was_created": false,
+			}); err != nil {
+				return nil, fmt.Errorf("record Jira status mapping: %w", err)
 			}
 			continue
 		}
 
 		// Create new status using service
 		status := &models.Status{
-			Name:       m.JiraName,
+			Name:       statusName,
 			CategoryID: categoryID,
 		}
 		entity, err := statusSvc.Create(status, nil)
 		if err != nil {
-			slog.Error("Failed to create status", slog.String("component", "jira"), slog.String("status", m.JiraName), slog.Any("error", err))
+			slog.Error("Failed to create status", slog.String("component", "jira"), slog.String("status", statusName), slog.Any("error", err))
 			continue
 		}
 
@@ -3115,13 +3133,11 @@ func (h *JiraImportHandler) ensureStatuses(_ context.Context, jobID string, mapp
 		}
 
 		// Record the mapping
-		if len(m.JiraIDs) > 0 {
-			if err := h.recordMapping(jobID, "status", m.JiraIDs[0], m.JiraName, statusID, map[string]any{
-				"action":      "create",
-				"was_created": true,
-			}); err != nil {
-				return nil, fmt.Errorf("record Jira status mapping: %w", err)
-			}
+		if err := h.recordEntityMappings(jobID, "status", m.JiraIDs, statusName, statusID, map[string]any{
+			"action":      "create",
+			"was_created": true,
+		}); err != nil {
+			return nil, fmt.Errorf("record Jira status mapping: %w", err)
 		}
 	}
 
@@ -3151,13 +3167,11 @@ func (h *JiraImportHandler) ensureItemTypes(_ context.Context, jobID string, map
 			for _, jiraID := range m.JiraIDs {
 				result[jiraID] = existingID
 			}
-			if len(m.JiraIDs) > 0 {
-				if err := h.recordMapping(jobID, "item_type", m.JiraIDs[0], m.JiraName, existingID, map[string]any{
-					"action":      "reuse_existing",
-					"was_created": false,
-				}); err != nil {
-					return nil, fmt.Errorf("record Jira item type mapping: %w", err)
-				}
+			if err := h.recordEntityMappings(jobID, "item_type", m.JiraIDs, m.JiraName, existingID, map[string]any{
+				"action":      "reuse_existing",
+				"was_created": false,
+			}); err != nil {
+				return nil, fmt.Errorf("record Jira item type mapping: %w", err)
 			}
 			continue
 		}
@@ -3181,15 +3195,42 @@ func (h *JiraImportHandler) ensureItemTypes(_ context.Context, jobID string, map
 		}
 
 		// Record the mapping
-		if len(m.JiraIDs) > 0 {
-			if err := h.recordMapping(jobID, "item_type", m.JiraIDs[0], m.JiraName, itemTypeID, map[string]any{
-				"action":      "create",
-				"was_created": true,
-			}); err != nil {
-				return nil, fmt.Errorf("record Jira item type mapping: %w", err)
-			}
+		if err := h.recordEntityMappings(jobID, "item_type", m.JiraIDs, m.JiraName, itemTypeID, map[string]any{
+			"action":      "create",
+			"was_created": true,
+		}); err != nil {
+			return nil, fmt.Errorf("record Jira item type mapping: %w", err)
 		}
 	}
 
 	return result, nil
+}
+
+// recordEntityMappings records one mapping per Jira ID so alias IDs keep
+// provenance instead of only the first.
+func (h *JiraImportHandler) recordEntityMappings(jobID, entityType string, jiraIDs []string, jiraKey string, windshiftID int, metadata map[string]any) error {
+	for _, jiraID := range jiraIDs {
+		if jiraID == "" {
+			continue
+		}
+		if err := h.recordMapping(jobID, entityType, jiraID, jiraKey, windshiftID, metadata); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// windshiftStatusCategoryName labels a category-qualified status name when a
+// same-named status exists in a different category.
+func windshiftStatusCategoryName(categoryID int) string {
+	switch categoryID {
+	case 1:
+		return "To Do"
+	case 2:
+		return "In Progress"
+	case 3:
+		return "Done"
+	default:
+		return fmt.Sprintf("Category %d", categoryID)
+	}
 }

@@ -3,10 +3,13 @@
   import Clock from '@lucide/svelte/icons/clock';
   import ParentChip from '../../components/ParentChip.svelte';
   import Chip from '../../components/Chip.svelte';
+  import Tooltip from '../../components/Tooltip.svelte';
   import { formatDate, formatDateOnly, formatDateShort, formatStatusAge } from '../../utils/dateFormatter.js';
   import { resolveOptionLabel, resolveOptionLabels } from '../../utils/optionUtils.js';
   import { durationToString } from '../../utils/timeUtils.js';
-  import { booleanCustomFieldChecked, isBooleanCustomFieldType } from '../../utils/customFieldTypes.js';
+  import { booleanCustomFieldChecked, isBooleanCustomFieldType, moneyFieldAmount } from '../../utils/customFieldTypes.js';
+  import { formatMoney } from '../../utils/money.js';
+  import { brandStore } from '../../stores/brand.svelte.js';
   import { t } from '../../stores/i18n.svelte.js';
   import { objectDisplayName } from '../../utils/systemLabels.js';
 
@@ -121,9 +124,12 @@
       </Chip>
     {/each}
     {#if itemLabels.length > 3}
-      <Chip appearance="metadata" title="Additional labels">
-        +{itemLabels.length - 3}
-      </Chip>
+      {@const omittedLabels = itemLabels.slice(3).map((label) => label.name).join(', ')}
+      <Tooltip content="{t('common.labels')}: {omittedLabels}" wrapperFocusable>
+        <Chip appearance="metadata">
+          +{itemLabels.length - 3}
+        </Chip>
+      </Tooltip>
     {/if}
   {:else if cardField.field_identifier === 'status' && item.status_id}
     {@const st = statuses.find(s => s.id === item.status_id)}
@@ -183,14 +189,23 @@
       <Chip appearance="metadata" title={customFieldDef.name}>
 		{Number.isFinite(numericValue) ? numericValue : String(customFieldValue)}
       </Chip>
+    {:else if customFieldDef.field_type === 'money'}
+      {@const amount = moneyFieldAmount(customFieldValue)}
+      {#if amount !== ''}
+        <Chip appearance="metadata" title={customFieldDef.name}>
+          {formatMoney(amount, /** @type {any} */ (customFieldValue)?.currency || brandStore.currency)}
+        </Chip>
+      {/if}
     {:else if customFieldDef.field_type === 'user' && customFieldUserNames.length > 0}
       <Chip appearance="metadata" title={customFieldDef.name}>
         {customFieldUserNames[0]}
       </Chip>
     {:else if customFieldDef.field_type === 'multi_user' && customFieldUserNames.length > 0}
-      <Chip appearance="metadata" title={customFieldDef.name}>
-        {customFieldUserNames[0]}{#if customFieldUserNames.length > 1} +{customFieldUserNames.length - 1}{/if}
-      </Chip>
+      <Tooltip content="{customFieldDef.name}: {customFieldUserNames.join(', ')}" wrapperFocusable>
+        <Chip appearance="metadata">
+          {customFieldUserNames[0]}{#if customFieldUserNames.length > 1} +{customFieldUserNames.length - 1}{/if}
+        </Chip>
+      </Tooltip>
     {:else if customFieldDef.field_type === 'multi_milestone'}
       {@const milestoneCount = Array.isArray(customFieldValue) ? customFieldValue.length : 0}
       <Chip appearance="metadata" title={customFieldDef.name}>

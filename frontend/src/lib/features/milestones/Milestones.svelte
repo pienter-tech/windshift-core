@@ -192,7 +192,7 @@
   onMount(async () => {
     await Promise.all([
       loadData(),
-      moduleSettings.load()
+      moduleSettings.ensureLoaded()
     ]);
 
     // Load test statistics if test management is enabled
@@ -960,7 +960,7 @@
           keyField="id"
           bind:sort={globalSort}
           actionItems={buildMilestoneDropdownItems}
-          actionTriggerLabel={milestoneActionsLabel}
+          actionLabel={milestoneActionsLabel}
           class="rounded-xl border shadow-sm"
           rowAttrs={(item) => ({ 'data-milestone-row': item.id, 'data-milestone-scope': item.is_global ? 'global' : 'local', 'data-milestone-ws': item.workspace_id ?? '', 'data-milestone-category': item.category_id ?? '' })}
         >
@@ -989,7 +989,7 @@
                 data={localMilestones}
                 keyField="id"
                 actionItems={buildMilestoneDropdownItems}
-                actionTriggerLabel={milestoneActionsLabel}
+                actionLabel={milestoneActionsLabel}
                 class="rounded-xl border shadow-sm"
                 rowAttrs={(item) => ({ 'data-milestone-row': item.id, 'data-milestone-scope': 'local', 'data-milestone-ws': workspaceId ?? '', 'data-milestone-category': item.category_id ?? '' })}
               >
@@ -1017,7 +1017,7 @@
                 data={globalMilestones}
                 keyField="id"
                 actionItems={buildMilestoneDropdownItems}
-                actionTriggerLabel={milestoneActionsLabel}
+                actionLabel={milestoneActionsLabel}
                 class="rounded-xl border shadow-sm"
                 rowAttrs={(item) => ({ 'data-milestone-row': item.id, 'data-milestone-scope': 'global', 'data-milestone-ws': '', 'data-milestone-category': item.category_id ?? '' })}
               >

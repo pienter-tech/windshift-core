@@ -231,6 +231,8 @@ func (s *ConditionService) evaluateCondition(ctx context.Context, c conditionRow
 		return s.evaluateUserInRole(c.Config, userID, item)
 	case models.ConditionTypeUserInGroup:
 		return s.evaluateUserInGroup(c.Config, userID, item)
+	case models.ConditionTypeUserIs:
+		return s.evaluateUserIs(c.Config, userID, item)
 	case models.ConditionTypeFieldValue:
 		return s.evaluateFieldValue(c.Config, item)
 	case models.ConditionTypeScript:
@@ -333,6 +335,21 @@ func (s *ConditionService) evaluateUserInGroup(configJSON string, userID int, it
 	return false, nil
 }
 
+// evaluateUserIs checks that the current user is the user referenced by the
+// condition's field (for example the item's assignee or creator).
+func (s *ConditionService) evaluateUserIs(configJSON string, userID int, item map[string]any) (bool, error) {
+	var cfg models.ConditionUserIsConfig
+	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
+		return false, fmt.Errorf("invalid user_is config: %w", err)
+	}
+
+	referencedUserID, err := resolveUserID(cfg.FieldRef, userID, item)
+	if err != nil {
+		return false, nil //nolint:nilerr // unresolvable user means condition fails
+	}
+	return referencedUserID == userID, nil
+}
+
 func (s *ConditionService) evaluateFieldValue(configJSON string, item map[string]any) (bool, error) {
 	var cfg models.ConditionFieldValueConfig
 	if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
@@ -380,15 +397,12 @@ func (s *ConditionService) evaluateScript(ctx context.Context, configJSON string
 
 // GetConditionSetIDForItem returns the condition set ID for an item's workspace/item type
 // using the canonical configuration resolution: item type override → assigned config set
-// (else global default) → nil when unconfigured.
+// (else global default) → nil when unconfigured. It uses the narrow ID resolution so
+// transition checks do not load the full configuration bundle.
 func (s *ConditionService) GetConditionSetIDForItem(workspaceID int, itemTypeID *int) (*int, error) {
-	repo := repository.NewConfigurationSetRepository(s.db)
-	resolved, err := repo.ResolveEffective(context.Background(), workspaceID, itemTypeID)
-	if err != nil || resolved == nil {
+	resolved, err := repository.NewConfigurationSetRepository(s.db).ResolveForWorkspace(context.Background(), workspaceID, itemTypeID)
+	if err != nil || resolved == nil || resolved.IsPersonal {
 		return nil, err
-	}
-	if resolved.IsPersonal {
-		return nil, nil
 	}
 	return resolved.ConditionSetID, nil
 }

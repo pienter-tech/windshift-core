@@ -11,20 +11,6 @@
   import Circle from '@lucide/svelte/icons/circle';
   import Database from '@lucide/svelte/icons/database';
   import Settings from '@lucide/svelte/icons/settings';
-  import Type from '@lucide/svelte/icons/type';
-  import AlignLeft from '@lucide/svelte/icons/align-left';
-  import ChevronDownCircle from '@lucide/svelte/icons/chevron-down-circle';
-  import ListChecks from '@lucide/svelte/icons/list-checks';
-  import Hash from '@lucide/svelte/icons/hash';
-  import Calendar from '@lucide/svelte/icons/calendar';
-  import User from '@lucide/svelte/icons/user';
-  import Repeat from '@lucide/svelte/icons/repeat';
-  import Flag from '@lucide/svelte/icons/flag';
-  import Box from '@lucide/svelte/icons/box';
-  import Globe from '@lucide/svelte/icons/globe';
-  import Building2 from '@lucide/svelte/icons/building-2';
-  import Link2 from '@lucide/svelte/icons/link-2';
-  import CheckSquare from '@lucide/svelte/icons/square-check';
   import Button from '../components/Button.svelte';
   import Input from '../components/Input.svelte';
   import DataTable from '../components/DataTable.svelte';
@@ -49,7 +35,9 @@
   import XIcon from '@lucide/svelte/icons/x';
   import DescriptionText from '../components/DescriptionText.svelte';
   import { customFieldFormData, customFieldUpdatePayload, linkingFieldOptions, loadCustomFieldsOverview } from './customFieldsData.js';
-  import { BOOLEAN_CUSTOM_FIELD_TYPE, canonicalCustomFieldType, isBooleanCustomFieldType } from '../utils/customFieldTypes.js';
+  import { canonicalCustomFieldType, isBooleanCustomFieldType } from '../utils/customFieldTypes.js';
+  import { CUSTOM_FIELD_TYPES } from '../utils/fieldTypeMeta.js';
+  import { currencyOptions } from '../utils/money.js';
 	import TextField from '../components/TextField.svelte';
 	import SelectField from '../components/SelectField.svelte';
 	import TextareaField from '../components/TextareaField.svelte';
@@ -92,24 +80,10 @@
   let currentPage = $derived(parseInt($currentRoute.query?.page) || 1);
   let itemsPerPage = $derived(parseInt($currentRoute.query?.pageSize) || 25);
 
-  const fieldTypes = [
-    { value: 'text', label: 'Single Line Text', icon: Type, iconColor: '#4A90D9' },
-    { value: 'textarea', label: 'Multi Line Text', icon: AlignLeft, iconColor: '#5B6ABF' },
-    { value: 'select', label: 'Single Select', icon: ChevronDownCircle, iconColor: '#E8853D' },
-    { value: 'multiselect', label: 'Multi Select', icon: ListChecks, iconColor: '#D46B2F' },
-    { value: 'number', label: 'Number', icon: Hash, iconColor: '#4CAF7D' },
-    { value: 'date', label: 'Date', icon: Calendar, iconColor: '#9B6DB7' },
-    { value: 'user', label: 'User', icon: User, iconColor: '#5BA4C9' },
-    { value: 'multi_user', label: 'Multi User', icon: User, iconColor: '#4D9DC5' },
-    { value: 'iteration', label: 'Iteration', icon: Repeat, iconColor: '#D95B5B' },
-    { value: 'milestone', label: 'Milestone', icon: Flag, iconColor: '#C9A84C' },
-    { value: 'multi_milestone', label: 'Multi Milestone', icon: Flag, iconColor: '#C9A84C' },
-    { value: 'asset', label: 'Asset', icon: Box, iconColor: '#7B8A9E' },
-    { value: 'portalcustomer', label: 'Portal Customer', icon: Globe, iconColor: '#E07BAF' },
-    { value: 'customerorganisation', label: 'Customer Organisation', icon: Building2, iconColor: '#8B7EC8' },
-    { value: BOOLEAN_CUSTOM_FIELD_TYPE, label: t('fields.checkbox'), icon: CheckSquare, iconColor: '#2F9E8F' },
-    { value: 'linking', label: 'Linking', icon: Link2, iconColor: '#3B82F6' }
-  ];
+  // Shared catalog; the checkbox label stays localized here.
+  const fieldTypes = CUSTOM_FIELD_TYPES.map((type) =>
+    isBooleanCustomFieldType(type.value) ? { ...type, label: t('fields.checkbox') } : type
+  );
 
   const fieldTypePickerPositioning = {
     strategy: 'fixed',
@@ -122,6 +96,9 @@
   let assetQlQuery = $state('');
   let assetMulti = $state(false);
   let assetSets = $state([]);
+
+  // Money field configuration: '' accepts a per-value currency.
+  let moneyCurrency = $state('');
 
   // Linking field configuration
   let linkingLinkTypeId = $state(null);
@@ -253,6 +230,18 @@
       assetMulti = false;
     }
 
+    // Parse money field config
+    if (field.field_type === 'money' && field.options) {
+      try {
+        const config = fieldOptionsObject(field.options);
+        moneyCurrency = typeof config.currency === 'string' ? config.currency : '';
+      } catch (e) {
+        moneyCurrency = '';
+      }
+    } else {
+      moneyCurrency = '';
+    }
+
     // Parse linking field config
     if (field.field_type === 'linking' && field.options) {
       try {
@@ -292,6 +281,7 @@
     assetSetId = null;
     assetQlQuery = '';
     assetMulti = false;
+    moneyCurrency = '';
     indexedItems = false;
     indexedAssets = false;
     linkingLinkTypeId = null;
@@ -414,6 +404,9 @@
         });
       } else if (formData.field_type === 'linking') {
         data.options = JSON.stringify(processedConfig.linkingOptions);
+      } else if (formData.field_type === 'money') {
+        // An empty options string means the field accepts per-value currencies.
+        data.options = moneyCurrency ? JSON.stringify({ currency: moneyCurrency }) : '';
       }
 
       let saveResult = null;
@@ -496,6 +489,7 @@
   const isMilestoneField = $derived(formData.field_type === 'milestone' || formData.field_type === 'multi_milestone');
   const isDateField = $derived(formData.field_type === 'date');
   const isAssetField = $derived(formData.field_type === 'asset');
+  const isMoneyField = $derived(formData.field_type === 'money');
   const isPortalCustomerField = $derived(formData.field_type === 'portalcustomer');
   const isCustomerOrganisationField = $derived(formData.field_type === 'customerorganisation');
   const isLinkingField = $derived(formData.field_type === 'linking');
@@ -734,6 +728,8 @@
         maxWidth="max-w-48"
         showChevron={false}
         iconOnly={true}
+        triggerLabel={t('common.actions')}
+        triggerTooltip={t('common.actions')}
       />
     </div>
   {/snippet}
@@ -914,6 +910,24 @@
           <p class="text-sm mt-1" style="color: var(--ds-text-subtle);">
             Optional: Filter assets shown to users. Leave empty to show all assets in the set.
           </p>
+        </div>
+      {/if}
+
+      {#if isMoneyField}
+        <div class="mt-6">
+          <SelectField
+            label={"Currency"}
+            id="money-currency"
+            options={[
+              { value: '', label: 'Any currency (chosen per value)' },
+              ...currencyOptions()
+            ]}
+            bind:value={moneyCurrency}
+            searchable
+          />
+          <DescriptionText>
+            Pin the field to one currency, or let each value choose. Amounts render with their own currency, so money fields work on items, assets, and customer records alike.
+          </DescriptionText>
         </div>
       {/if}
 

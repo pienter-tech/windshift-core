@@ -7,6 +7,7 @@
 
 <p align="center">
   <a href="https://windshift.sh/download"><img src="https://img.shields.io/badge/download-latest-2e7dbd?style=flat-square" alt="Download"></a>
+  <a href="https://sandbox.demo.windshift.app/try-demo"><img src="https://img.shields.io/badge/demo-live-2e7dbd?style=flat-square" alt="Live demo"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-2e7dbd?style=flat-square" alt="AGPL-3.0 License"></a>
   <a href="https://windshift.sh/docs"><img src="https://img.shields.io/badge/docs-windshift.sh-2e7dbd?style=flat-square" alt="Documentation"></a>
   <a href="https://matrix.to/#/%23windshift:matrix.org"><img src="https://img.shields.io/badge/matrix-%23windshift-2e7dbd?style=flat-square" alt="Matrix chat"></a>
@@ -34,17 +35,6 @@ It also replaces the add-ons and adjacent tools you would otherwise stitch toget
 A built-in importer handles the move off Jira.
 
 It ships as a single Go binary with the Svelte frontend built in, SQLite by default or PostgreSQL for data storage. No Java, no Elasticsearch cluster, no per-user pricing, and your data stays on your infrastructure.
-
-## Operator controls
-
-Deployment owners can apply immutable [operator controls](internal/operatorcontrols/README.md)
-without changing organization preferences or maintaining a separate application fork.
-
-## Agents and automation
-
-Windshift runs coding agents against your repositories. Agent Studio binds an agent to a workspace, launches it from a work item, and links the resulting pull request back to that item. Source control integrations cover GitHub, GitLab, Gitea, and Forgejo.
-
-The built-in MCP server exposes work items, comments, pages, knowledge, tests, time tracking, and actions over the Model Context Protocol, with OAuth so agents and assistants authenticate as a real user and inherit that user's permissions.
 
 ## Highlights
 
@@ -120,6 +110,12 @@ The built-in MCP server exposes work items, comments, pages, knowledge, tests, t
 
 </details>
 
+## Agents and automation
+
+Windshift runs coding agents against your repositories. Agent Studio binds an agent to a workspace, launches it from a work item, and links the resulting pull request back to that item. Source control integrations cover GitHub, GitLab, Gitea, and Forgejo.
+
+The built-in MCP server exposes work items, comments, pages, knowledge, tests, time tracking, and actions over the Model Context Protocol, with OAuth so agents and assistants authenticate as a real user and inherit that user's permissions.
+
 ## Take a look
 
 <p align="center"><strong>Plan sprints on the backlog</strong></p>
@@ -190,6 +186,10 @@ Windshift ships with thirteen built-in languages: English, Deutsch, Español, Fr
 </p>
 
 ## Get started
+
+Try it without installing: the [live sandbox](https://sandbox.demo.windshift.app/try-demo)
+opens a seeded Windshift instance in the browser. No install, no signup, and it
+resets nightly.
 
 Run the official Docker image:
 

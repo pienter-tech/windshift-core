@@ -16,7 +16,7 @@ import (
 // removed" for the workspace milestone it leaves, and items created before
 // the history row existed still show through the creation workaround.
 func TestMilestoneActivityKeepsMembershipHistory(t *testing.T) {
-	_, db := newMilestoneReleaseTestService(t)
+	_, db := newForkMilestoneTestService(t)
 	defer func() { _ = db.Close() }()
 	const ada = 1
 	if _, err := db.ExecWrite(`INSERT INTO users (id, email, username, first_name, last_name) VALUES (?, 'ada@example.test', 'ada', 'Ada', 'Lovelace')`, ada); err != nil {
@@ -25,7 +25,7 @@ func TestMilestoneActivityKeepsMembershipHistory(t *testing.T) {
 	hub := activityInsert(t, db, `INSERT INTO workspaces (name, key) VALUES ('Hub', 'HUB')`)
 	dest := activityInsert(t, db, `INSERT INTO workspaces (name, key) VALUES ('Dest', 'DST')`)
 	local := activityInsert(t, db, `INSERT INTO milestones (name, description, status, is_global, workspace_id) VALUES ('Hub release', '', 'planning', false, ?)`, hub)
-	global := insertGlobalMilestone(t, db, "Company goal")
+	global := insertForkGlobalMilestone(t, db, "Company goal")
 
 	created, err := CreateItem(db, ItemCreationParams{
 		WorkspaceID: hub, Title: "Created in milestones", CreatorID: intPtr(ada),

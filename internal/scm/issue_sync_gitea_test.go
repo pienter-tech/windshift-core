@@ -32,7 +32,7 @@ func TestGiteaListIssuesPageListsOnlyIssuesAndFollowsLinkHeader(t *testing.T) {
 				t.Fatalf("query %s = %q, want %q", key, got, want)
 			}
 		}
-		response := jsonResponse(http.StatusOK, `[{
+		response := forkJSONResponse(http.StatusOK, `[{
 			"id": 900, "number": 3, "title": "Crash", "body": "Steps", "state": "open",
 			"html_url": "https://git.example/pienter/app/issues/3",
 			"labels": [{"id": 1, "name": "bug", "color": "#ee0701"}],
@@ -76,7 +76,7 @@ func TestGiteaListIssuesPageListsOnlyIssuesAndFollowsLinkHeader(t *testing.T) {
 func TestGiteaListIssuesPageWithoutLinkHeaderIsLastPage(t *testing.T) {
 	t.Parallel()
 	provider := newTestGiteaProvider(t, func(*http.Request) (*http.Response, error) {
-		return jsonResponse(http.StatusOK, `[{"id": 1, "number": 1, "title": "Only", "state": "open"}]`), nil
+		return forkJSONResponse(http.StatusOK, `[{"id": 1, "number": 1, "title": "Only", "state": "open"}]`), nil
 	})
 	_, hasNext, err := provider.ListIssuesPage(context.Background(), "pienter", "app", ListIssueOptions{})
 	if err != nil || hasNext {
@@ -92,10 +92,10 @@ func TestGiteaUpdateIssueEditsStateAndReplacesLabels(t *testing.T) {
 		calls = append(calls, request.Method+" "+request.URL.Path+" "+string(body))
 		switch request.Method {
 		case http.MethodPut:
-			return jsonResponse(http.StatusOK, `[]`), nil
+			return forkJSONResponse(http.StatusOK, `[]`), nil
 		case http.MethodPatch:
 			// Gitea and Forgejo answer an issue edit with 201.
-			return jsonResponse(http.StatusCreated, `{"id": 900, "number": 3, "title": "Crash", "state": "closed"}`), nil
+			return forkJSONResponse(http.StatusCreated, `{"id": 900, "number": 3, "title": "Crash", "state": "closed"}`), nil
 		}
 		t.Fatalf("unexpected request: %s %s", request.Method, request.URL.Path)
 		return nil, nil
@@ -125,12 +125,12 @@ func TestGiteaListRepoLabelsAndMilestonesReadEveryPage(t *testing.T) {
 		var response *http.Response
 		switch request.URL.Path {
 		case "/api/v1/repos/pienter/app/labels":
-			response = jsonResponse(http.StatusOK, fmt.Sprintf(`[{"id": %s, "name": "label-%s", "color": "00aabb"}]`, page, page))
+			response = forkJSONResponse(http.StatusOK, fmt.Sprintf(`[{"id": %s, "name": "label-%s", "color": "00aabb"}]`, page, page))
 		case "/api/v1/repos/pienter/app/milestones":
 			if got := request.URL.Query().Get("state"); got != "all" {
 				t.Fatalf("milestone state = %q, want all", got)
 			}
-			response = jsonResponse(http.StatusOK, fmt.Sprintf(`[{"id": %s, "title": "v%s", "state": "closed"}]`, page, page))
+			response = forkJSONResponse(http.StatusOK, fmt.Sprintf(`[{"id": %s, "title": "v%s", "state": "closed"}]`, page, page))
 		default:
 			t.Fatalf("unexpected path: %s", request.URL.Path)
 		}
@@ -181,7 +181,7 @@ func (f *fakeForgejo) roundTrip(request *http.Request) (*http.Response, error) {
 	body, _ := io.ReadAll(request.Body)
 	encode := func(status int, value any) (*http.Response, error) {
 		out, _ := json.Marshal(value)
-		return jsonResponse(status, string(out)), nil
+		return forkJSONResponse(status, string(out)), nil
 	}
 	switch request.Method + " " + request.URL.Path {
 	case "GET /api/v1/repos/pienter/app/issues":
@@ -195,7 +195,7 @@ func (f *fakeForgejo) roundTrip(request *http.Request) (*http.Response, error) {
 		f.writes = append(f.writes, "COMMENT "+string(body))
 		return encode(http.StatusCreated, map[string]any{"id": 501})
 	}
-	return jsonResponse(http.StatusNotFound, `{}`), nil
+	return forkJSONResponse(http.StatusNotFound, `{}`), nil
 }
 
 func (f *fakeForgejo) recordedWrites() []string {

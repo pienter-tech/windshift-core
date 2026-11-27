@@ -22,7 +22,7 @@ const actionItems = () => [{ id: 'edit', type: 'regular', label: 'Edit', onClick
 afterEach(cleanup);
 
 describe('DataTable row action button', () => {
-  it('has a plain "Actions" name by default', () => {
+  it('has a plain "Row actions" name by default', () => {
     render(DataTable, {
       columns,
       data,
@@ -31,17 +31,17 @@ describe('DataTable row action button', () => {
     });
 
     for (const item of data) {
-      expect(screen.getByTestId(`row-actions-${item.id}`)).toHaveAccessibleName('common.actions');
+      expect(screen.getByTestId(`row-actions-${item.id}`)).toHaveAccessibleName('components.dataTable.rowActions');
     }
   });
 
-  it('takes a per-row name from actionTriggerLabel', () => {
+  it('takes a per-row name from actionLabel', () => {
     render(DataTable, {
       columns,
       data,
       actionItems,
       actionTriggerTestid: (item) => `row-actions-${item.id}`,
-      actionTriggerLabel: (item) => `Actions for ${item.name}`,
+      actionLabel: (item) => `Actions for ${item.name}`,
     });
 
     expect(screen.getByTestId('row-actions-1')).toHaveAccessibleName('Actions for Spring release');

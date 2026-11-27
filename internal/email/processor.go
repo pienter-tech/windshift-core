@@ -152,17 +152,14 @@ func (p *Processor) ProcessEmailWithIntake(
 		}, nil
 	}
 
-	// 2. Find or create portal customer by email
-	customerID, err := p.findOrCreatePortalCustomer(ctx, email.From.Address, email.From.Name, channelID, config)
-	if err != nil {
-		p.releaseTrackingClaim(ctx, channelID, dedupKey)
-		return nil, fmt.Errorf("failed to find/create portal customer: %w", err)
-	}
+	// 1c. Record the receiving provider's authentication outcome for the admin
+	// diagnostics view. Intake does not gate on SPF/DKIM/DMARC (WI-2365):
+	// filtering belongs to the receiving provider, and the claimed From is
+	// never trusted as an identity regardless of the verdict.
+	p.recordSenderAuth(ctx, channelID, dedupKey, EvaluateSenderAuthentication(email, ResolveTrustedAuthServIDs(config)))
 
-	// 3. Check if this is a reply (find parent item by In-Reply-To/References).
-	// Matching is item-scoped on purpose: a reply quoting a portal ticket's
-	// Message-IDs lands on the email channel while the ticket lives on the
-	// portal channel (WI-1546). The participant guard is the security boundary.
+	// Check thread references before granting customer access. A reply that
+	// cannot be matched is kept separate from both the thread and the portal.
 	var parentItemID *int
 	if email.IsReply() {
 		parentItemID = p.findParentItem(ctx, email)
@@ -180,22 +177,26 @@ func (p *Processor) ProcessEmailWithIntake(
 		return &ProcessingResult{Action: ActionRateLimited}, nil
 	}
 
-	// 4. Create item or add comment
 	var result *ProcessingResult
 	if parentItemID != nil {
-		// This is a reply - add comment to existing item
+		customerID, customerErr := p.resolveIntakeCustomer(ctx, email.From, channelID, p.admittedPortal(ctx, config, email.From.Address))
+		if customerErr != nil {
+			p.releaseTrackingClaim(ctx, channelID, dedupKey)
+			return nil, customerErr
+		}
 		result, err = p.addCommentFromReply(ctx, email, *parentItemID, customerID)
+		if err == nil {
+			result.CustomerID = &customerID
+			p.linkVerifiedContact(ctx, *parentItemID, customerID, email.From.Address)
+		}
 	} else {
-		// This is a new conversation - create item
-		result, err = p.createItemFromEmail(ctx, email, channelID, config, customerID, intakeID)
+		result, err = p.createItemFromEmail(ctx, email, channelID, config, intakeID)
 	}
 
 	if err != nil {
 		p.releaseTrackingClaim(ctx, channelID, dedupKey)
 		return nil, err
 	}
-
-	result.CustomerID = &customerID
 
 	// 5. Finalize tracking with the created item/comment ID. If this UPDATE
 	// fails the item still exists and the preclaim row continues to block
@@ -215,6 +216,10 @@ func (p *Processor) ProcessEmailWithIntake(
 	// receipts back and forth with the mailbox. The receipt is queued in the
 	// durable outbox, so a slow or failing SMTP server never stalls polling.
 	if result.Action == ActionItemCreated && result.ItemID != nil && intake != nil && intake.SendConfirmation && p.confirmationSender != nil && !isAutomatedEmail(email) && !email.IsReply() {
+		var customerID int
+		if result.CustomerID != nil {
+			customerID = *result.CustomerID
+		}
 		if err := p.confirmationSender.EnqueueIntakeConfirmation(*result.ItemID, customerID); err != nil {
 			slog.Warn("failed to queue intake confirmation email",
 				"error", err,
@@ -370,14 +375,23 @@ func (p *Processor) markSystemMailSkipped(ctx context.Context, channelID int, de
 	}
 }
 
-// findOrCreatePortalCustomer resolves the sender to a portal customer by
-// email, creating one on first contact, and grants channel access.
-func (p *Processor) findOrCreatePortalCustomer(
-	ctx context.Context,
-	email, name string,
-	channelID int,
-	config *models.ChannelConfig,
-) (int, error) {
+// recordSenderAuth stamps the authentication outcome on the claimed tracking
+// row so the channel email log and admin diagnostics can show how the sender
+// was authenticated. It is diagnostic only: intake no longer gates on the
+// verdict (WI-2365). Best effort: a failure here never changes ingestion.
+func (p *Processor) recordSenderAuth(ctx context.Context, channelID int, dedupKey string, auth SenderAuthResult) {
+	if _, err := p.db.ExecWriteContext(ctx, `
+		UPDATE email_message_tracking
+		SET sender_auth = ?
+		WHERE channel_id = ? AND dedup_key = ?
+	`, auth.Summary(), channelID, dedupKey); err != nil {
+		slog.Warn("failed to record sender authentication",
+			"error", err, "channel_id", channelID, "dedup_key", dedupKey, "auth", auth.Summary())
+	}
+}
+
+// findOrCreatePortalCustomer preserves an existing customer's identity and provenance.
+func (p *Processor) findOrCreatePortalCustomer(ctx context.Context, email, name string) (int, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	name = strings.TrimSpace(name)
 
@@ -396,42 +410,31 @@ func (p *Processor) findOrCreatePortalCustomer(
 	if created {
 		slog.Info("created portal customer from email", "customer_id", customerID, "email", email)
 	}
-
-	if err := p.grantChannelAccess(ctx, customerID, channelID, email, config); err != nil {
-		return 0, err
-	}
 	return customerID, nil
 }
 
-// grantChannelAccess grants the portal customer access to the email channel
-// and, when configured, the connected portal channel. Granting access to the
-// connected portal is gated by that portal's own PortalAllowedDomains and
-// PortalRegistrationMode so email ingestion can't bypass portal-side policy
-// (e.g. a "manual registration only" portal must not auto-admit arbitrary
-// senders just because they emailed the ingest channel).
-func (p *Processor) grantChannelAccess(ctx context.Context, customerID, channelID int, senderEmail string, config *models.ChannelConfig) error {
-	repo := repository.NewPortalCustomerRepository(p.db)
-	// Grant access to email channel
-	if _, err := repo.EnsureChannelAccess(customerID, channelID); err != nil {
-		return fmt.Errorf("grant customer access to email channel: %w", err)
-	}
-
-	if config.EmailConnectedPortalID == nil {
-		return nil
-	}
-	portalID := *config.EmailConnectedPortalID
-	if !p.connectedPortalAdmitsEmail(ctx, portalID, senderEmail) {
-		slog.Info("portal policy rejects sender; skipping connected-portal access",
-			"customer_id", customerID,
-			"portal_channel_id", portalID,
-			"sender", senderEmail,
-		)
-		return nil
-	}
-	if _, err := repo.EnsureChannelAccess(customerID, portalID); err != nil {
-		return fmt.Errorf("grant customer access to connected portal: %w", err)
+func (p *Processor) admittedPortal(ctx context.Context, config *models.ChannelConfig, address string) *int {
+	if id := config.EmailConnectedPortalID; id != nil && p.connectedPortalAdmitsEmail(ctx, *id, normalizedEmail(address)) {
+		return id
 	}
 	return nil
+}
+
+func (p *Processor) resolveIntakeCustomer(ctx context.Context, from EmailAddress, channelID int, admittedPortalID *int) (int, error) {
+	customerID, err := p.findOrCreatePortalCustomer(ctx, from.Address, from.Name)
+	if err != nil {
+		return 0, fmt.Errorf("resolve intake customer: %w", err)
+	}
+	repo := repository.NewPortalCustomerRepository(p.db)
+	if _, err := repo.EnsureChannelAccess(customerID, channelID); err != nil {
+		return 0, fmt.Errorf("grant customer access to email channel: %w", err)
+	}
+	if admittedPortalID != nil {
+		if _, err := repo.EnsureChannelAccess(customerID, *admittedPortalID); err != nil {
+			return 0, fmt.Errorf("grant customer access to connected portal: %w", err)
+		}
+	}
+	return customerID, nil
 }
 
 // connectedPortalAdmitsEmail returns true when the connected portal's policy
@@ -500,90 +503,194 @@ func (p *Processor) connectedPortalAdmitsEmail(ctx context.Context, portalChanne
 	return true
 }
 
-// findParentItem looks up the original item from In-Reply-To or References headers.
+// findAuthorizedReplyParent returns the item a reply is allowed to append to.
 //
-// Matching is item-scoped across channels: Message-IDs are globally unique,
-// and a conversation must survive its customer switching channels (portal
-// ticket, reply by email). Channel scoping would permanently silo the
-// customer's reply on the intake channel (WI-1547).
-//
-// Thread-hijack defense: the In-Reply-To / References headers are entirely
-// attacker-controlled. If we trusted them naively, anyone who leaks or guesses
-// a Message-ID used anywhere could post a "reply" onto that item from a new
-// email address, exposing private conversations to a third party. The
-// participant guard is the security boundary: we match only when the sender is
-// demonstrably part of the item's conversation — a prior participant on its
-// tracked thread (any channel) or the original creator via the portal-customer
-// linkage.
-func (p *Processor) findParentItem(ctx context.Context, email *ParsedEmail) *int {
-	threadIDs := email.GetThreadIDs()
+// Authorization is a Windshift-issued, recipient-bound outbound Message-ID:
+// the reply must reference it through In-Reply-To/References, and the claimed
+// sender must be its intended recipient and still be the item's creator or an
+// active external participant. Those headers are attacker-controlled, so an
+// inbound (customer-generated) ID, a legacy thread reference, a missing
+// header, or a prior unverified sender never authorizes: those replies start a
+// separate staff-visible request instead of touching the private conversation
+// (WI-2365).
+func (p *Processor) findAuthorizedReplyParent(ctx context.Context, email *ParsedEmail) (int, bool) {
 	senderEmail := normalizedEmail(email.From.Address)
-
-	for _, messageID := range threadIDs {
-		var itemID int
+	if senderEmail == "" {
+		return 0, false
+	}
+	for _, messageID := range email.GetThreadIDs() {
 		canonicalID := canonicalMessageID(messageID)
-		bareID := bareMessageID(messageID)
 		if canonicalID == "" {
 			continue
 		}
-		err := p.db.QueryRowContext(ctx, `
-			SELECT item_id FROM email_message_tracking
-			WHERE message_id IN (?, ?) AND item_id IS NOT NULL
-		`, canonicalID, bareID).Scan(&itemID)
-		if err != nil {
-			continue
+		itemID, recipient, ok := p.lookupReplyKey(ctx, canonicalID)
+		if ok {
+			if normalizedEmail(recipient) != senderEmail {
+				slog.Warn("ignoring reply: reply key belongs to another recipient",
+					"item_id", itemID,
+					"message_id", messageID,
+					"sender", senderEmail,
+				)
+				continue
+			}
+			if !p.senderIsThreadParticipant(ctx, itemID, senderEmail) {
+				slog.Warn("ignoring reply: sender is no longer authorized",
+					"item_id", itemID,
+					"message_id", messageID,
+					"sender", senderEmail,
+				)
+				continue
+			}
+			slog.Debug("found authorized reply parent", "message_id", messageID, "item_id", itemID)
+			return itemID, true
 		}
-		if !p.senderIsThreadParticipant(ctx, itemID, senderEmail) {
-			slog.Warn("ignoring reply: sender is not a known thread participant",
-				"item_id", itemID,
-				"message_id", messageID,
-				"sender", senderEmail,
-			)
-			continue
+		// Pre-upgrade outbound IDs carry no recipient. They are tolerated only
+		// on the existing ticket they were recorded on; a new ticket has no such
+		// row and therefore must present an exact reply key.
+		if itemID, ok := p.lookupLegacyReplyItem(ctx, canonicalID); ok {
+			if !p.senderIsThreadParticipant(ctx, itemID, senderEmail) {
+				slog.Warn("ignoring legacy reply: sender is not authorized",
+					"item_id", itemID,
+					"message_id", messageID,
+					"sender", senderEmail,
+				)
+				continue
+			}
+			slog.Debug("found authorized legacy reply parent", "message_id", messageID, "item_id", itemID)
+			return itemID, true
 		}
-		slog.Debug("found parent item for reply", "message_id", messageID, "item_id", itemID)
-		return &itemID
 	}
-
-	return nil
+	return 0, false
 }
 
-// senderIsThreadParticipant reports whether senderEmail is allowed to post
-// onto the given item via an email reply. The checks are item-scoped: the
-// original creator, a current external request participant (WI-1136, including
-// a re-added one), or a prior sender on the thread. An explicit participant
-// removal revokes the implicit thread-membership grant so removing someone is
-// not undone by an old reply in their mailbox. The anchor rows minted for
-// portal tickets carry from_email=” so they can never satisfy the
-// prior-participant clause implicitly.
-func (p *Processor) senderIsThreadParticipant(ctx context.Context, itemID int, senderEmail string) bool {
-	if senderEmail == "" {
+// ReplyKeyValidity bounds how long a Windshift-issued outbound Message-ID may
+// authorize a reply. Outbox rows are retained longer (90 days) for audit.
+const ReplyKeyValidity = 30 * 24 * time.Hour
+
+// lookupReplyKey resolves a Message-ID to the request and intended recipient of
+// a Windshift-issued outbound delivery. The durable reply outbox persists item,
+// recipient and Message-ID together, so it is the sole source of reply keys: an
+// inbound (customer-generated) Message-ID is never found here (WI-2365).
+func (p *Processor) lookupReplyKey(ctx context.Context, canonicalID string) (itemID int, recipient string, ok bool) {
+	bareID := bareMessageID(canonicalID)
+	err := p.db.QueryRowContext(ctx, `
+		SELECT item_id, to_email FROM email_reply_outbox
+		WHERE message_id IN (?, ?) AND item_id IS NOT NULL AND to_email <> ''
+		  AND key_generation >= 1
+		  AND COALESCE(delivered_at, created_at) >= ?
+		ORDER BY id DESC
+		LIMIT 1
+	`, canonicalID, bareID, time.Now().Add(-ReplyKeyValidity)).Scan(&itemID, &recipient)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Warn("failed to look up reply key", "message_id", canonicalID, "error", err)
+		}
+		return 0, "", false
+	}
+	return itemID, recipient, true
+}
+
+// lookupLegacyReplyItem resolves a pre-WI-2365 outbound Message-ID to the
+// ticket it was recorded on. Those rows are generation 0 and carry no
+// recipient, so they are tolerated only on a ticket that has never issued a
+// recipient-bound key; synthetic anchors (from_email = ”) never authorize.
+//
+// "Never issued" is decided by the durable items.reply_key_issued_at marker,
+// not by the outbox: delivered outbox rows are pruned after 90 days, so a guard
+// that only looked there would reopen the legacy path once the last key row
+// disappeared (WI-2365). The outbox check stays as a second line of defense for
+// a marker write that failed.
+func (p *Processor) lookupLegacyReplyItem(ctx context.Context, canonicalID string) (int, bool) {
+	bareID := bareMessageID(canonicalID)
+	var itemID int
+	err := p.db.QueryRowContext(ctx, `
+		SELECT t.item_id FROM email_message_tracking t
+		WHERE t.message_id IN (?, ?) AND t.direction = 'outbound' AND t.item_id IS NOT NULL
+		  AND t.key_generation = 0 AND t.from_email <> ''
+		  AND NOT EXISTS (
+		      SELECT 1 FROM items i
+		      WHERE i.id = t.item_id AND i.reply_key_issued_at IS NOT NULL
+		  )
+		  AND NOT EXISTS (
+		      SELECT 1 FROM email_reply_outbox o
+		      WHERE o.item_id = t.item_id AND o.key_generation >= 1
+		  )
+		ORDER BY t.id DESC
+		LIMIT 1
+	`, canonicalID, bareID).Scan(&itemID)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			slog.Warn("failed to look up legacy reply id", "message_id", canonicalID, "error", err)
+		}
+		return 0, false
+	}
+	return itemID, true
+}
+
+// senderStillAuthorized reports whether senderEmail may post onto the item now
+// that a reply key named them. The item creator and current external
+// participants are authorized; an explicit removal revokes the grant, and a
+// prior sender on the thread is not an identity (WI-2365).
+func (p *Processor) senderStillAuthorized(_ context.Context, itemID int, senderEmail string) bool {
+	sender := normalizedEmail(senderEmail)
+	if sender == "" {
 		return false
 	}
-	// Original creator via portal customer.
-	if creatorEmail, err := repository.NewItemRepository(p.db).GetPortalCustomerEmailForItem(itemID); err == nil {
-		if normalizedEmail(creatorEmail) == senderEmail {
+	// Unverified contact recorded on the item: the reply key's recipient match
+	// already proved control of the address, so the contact may append.
+	var contactEmail sql.NullString
+	if err := p.db.QueryRow(`SELECT contact_email FROM items WHERE id = ?`, itemID).Scan(&contactEmail); err == nil {
+		if contactEmail.Valid && normalizedEmail(contactEmail.String) == sender {
 			return true
 		}
 	}
-	// Explicit external request participant, including a re-added one.
-	participants := repository.NewItemParticipantRepository(p.db)
-	if isParticipant, err := participants.IsParticipantEmail(itemID, senderEmail); err == nil && isParticipant {
-		return true
+	// Original creator via portal customer.
+	if creatorEmail, err := repository.NewItemRepository(p.db).GetPortalCustomerEmailForItem(itemID); err == nil {
+		if normalizedEmail(creatorEmail) == sender {
+			return true
+		}
 	}
-	// An explicit removal revokes implicit thread membership.
-	if removed, err := participants.WasParticipantRemoved(itemID, senderEmail); err == nil && removed {
-		return false
-	}
-	// Prior participant on this item's thread (inbound or outbound, any channel).
-	var priorCount int
-	if err := p.db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM email_message_tracking
-		WHERE item_id = ? AND LOWER(from_email) = ?
-	`, itemID, senderEmail).Scan(&priorCount); err == nil && priorCount > 0 {
+	// Current external request participant. A re-added participant counts;
+	// an explicit removal leaves no participant row, so it fails closed.
+	if isParticipant, err := repository.NewItemParticipantRepository(p.db).IsParticipantEmail(itemID, sender); err == nil && isParticipant {
 		return true
 	}
 	return false
+}
+
+// linkVerifiedContact promotes an unverified item contact to the portal owner
+// once a reply key proves the sender controls the address. It only acts when
+// the item has no owner and the contact matches the verified sender, so a
+// reply key can never reassign someone else's request.
+func (p *Processor) linkVerifiedContact(ctx context.Context, itemID, customerID int, senderEmail string) {
+	if customerID <= 0 || senderEmail == "" {
+		return
+	}
+	if _, err := p.db.ExecWriteContext(ctx, `
+		UPDATE items
+		SET creator_portal_customer_id = ?, contact_email = NULL, contact_name = NULL, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND creator_portal_customer_id IS NULL AND LOWER(contact_email) = ?
+	`, customerID, itemID, normalizedEmail(senderEmail)); err != nil {
+		slog.Warn("failed to link verified email contact to portal customer",
+			"item_id", itemID, "customer_id", customerID, "error", err)
+	}
+}
+
+// findParentItem resolves the item an email reply is authorized to append to,
+// or nil when the reply must start a separate request. It is the entry point
+// for the recipient-bound reply-key lookup; see findAuthorizedReplyParent for
+// the authorization contract.
+func (p *Processor) findParentItem(ctx context.Context, email *ParsedEmail) *int {
+	if itemID, ok := p.findAuthorizedReplyParent(ctx, email); ok {
+		return &itemID
+	}
+	return nil
+}
+
+// senderIsThreadParticipant reports whether senderEmail may still reply onto
+// the item once a reply key has named them; see senderStillAuthorized.
+func (p *Processor) senderIsThreadParticipant(ctx context.Context, itemID int, senderEmail string) bool {
+	return p.senderStillAuthorized(ctx, itemID, senderEmail)
 }
 
 // normalizedEmail lowercases and trims, matching how the processor stores and
@@ -598,7 +705,6 @@ func (p *Processor) createItemFromEmail(
 	email *ParsedEmail,
 	channelID int,
 	config *models.ChannelConfig,
-	customerID int,
 	intakeID *int,
 ) (*ProcessingResult, error) {
 	workspaceID, itemTypeID, requestTypeID, err := p.resolveEmailIntakeTarget(config)
@@ -626,21 +732,31 @@ func (p *Processor) createItemFromEmail(
 		}
 	}
 
-	// Build item parameters. Leave StatusID nil so services.CreateItem resolves
-	// it from the workspace workflow. PriorityID is supplied only when the
-	// channel explicitly configured a workspace-valid override; otherwise the
-	// shared service resolves the workspace default.
+	// The shared service resolves the initial status and any default priority.
 	params := services.ItemCreationParams{
-		WorkspaceID:             workspaceID,
-		Title:                   sanitize.PlainTextField.Sanitize(email.GetSubjectForItem()),
-		Description:             sanitize.Comment.Sanitize(email.bodyMarkdown(false)),
-		ItemTypeID:              itemTypeID,
-		PriorityID:              config.EmailDefaultPriorityID,
-		RequestTypeID:           requestTypeID,
-		IntakeID:                intakeID,
-		CreatorPortalCustomerID: &customerID,
-		ChannelID:               &channelID,
-		EventMetadata:           itemevents.PortalCustomer(customerID, "email"),
+		WorkspaceID:   workspaceID,
+		Title:         sanitize.PlainTextField.Sanitize(email.GetSubjectForItem()),
+		Description:   sanitize.Comment.Sanitize(email.bodyMarkdown(false)),
+		ItemTypeID:    itemTypeID,
+		PriorityID:    config.EmailDefaultPriorityID,
+		RequestTypeID: requestTypeID,
+		IntakeID:      intakeID,
+		ChannelID:     &channelID,
+		EventMetadata: itemevents.System("email"),
+	}
+	// Only fresh mail can open a portal request. An unmatched reply stays
+	// staff-visible, even if its sender is already a portal customer.
+	if !email.IsReply() {
+		if portalID := p.admittedPortal(ctx, config, email.From.Address); portalID != nil {
+			customerID, resolveErr := p.resolveIntakeCustomer(ctx, email.From, channelID, portalID)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			params.CreatorPortalCustomerID = &customerID
+		}
+	}
+	if params.CreatorPortalCustomerID == nil {
+		params.ContactEmail, params.ContactName = email.From.Address, email.From.Name
 	}
 
 	// Create the item via the shared service entry point.
@@ -673,8 +789,9 @@ func (p *Processor) createItemFromEmail(
 	}
 
 	return &ProcessingResult{
-		Action: ActionItemCreated,
-		ItemID: &id,
+		Action:     ActionItemCreated,
+		ItemID:     &id,
+		CustomerID: params.CreatorPortalCustomerID,
 	}, nil
 }
 

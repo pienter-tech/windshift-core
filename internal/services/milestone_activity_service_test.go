@@ -42,7 +42,7 @@ func (p activityPages) History(_, _ int) ([]models.MilestonePageLinkEvent, error
 func activityInsert(t *testing.T, db database.Database, query string, args ...any) int {
 	t.Helper()
 	var id int
-	if err := db.QueryRow(query+" RETURNING id", args...).Scan(&id); err != nil {
+	if err := db.QueryRowWrite(query+" RETURNING id", args...).Scan(&id); err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
 	return id
@@ -68,7 +68,7 @@ const (
 
 func newActivityFixture(t *testing.T) *activityFixture {
 	t.Helper()
-	planning, db := newMilestoneReleaseTestService(t)
+	planning, db := newForkMilestoneTestService(t)
 	t.Cleanup(func() { _ = db.Close() })
 	f := &activityFixture{db: db, planning: planning, base: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)}
 	for _, user := range []struct {
@@ -82,8 +82,8 @@ func newActivityFixture(t *testing.T) *activityFixture {
 	}
 	hub := activityInsert(t, db, `INSERT INTO workspaces (name, key) VALUES ('Hub', 'HUB')`)
 	sec := activityInsert(t, db, `INSERT INTO workspaces (name, key) VALUES ('Secret', 'SEC')`)
-	f.milestone = insertGlobalMilestone(t, db, "Hub goal")
-	f.other = insertGlobalMilestone(t, db, "Other goal")
+	f.milestone = insertForkGlobalMilestone(t, db, "Hub goal")
+	f.other = insertForkGlobalMilestone(t, db, "Other goal")
 	if err := db.QueryRow(`SELECT id, name FROM statuses ORDER BY id LIMIT 1`).Scan(&f.openStatus, &f.openName); err != nil {
 		t.Fatal(err)
 	}

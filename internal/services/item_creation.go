@@ -28,6 +28,10 @@ type itemCreation struct {
 	// eventMetadata is the merged provenance recorded with the creation fact.
 	// finish() consults it so import-origin writes never start an agent run.
 	eventMetadata itemevents.Metadata
+	// snapshot is the row the creation transaction recorded. It is a guaranteed
+	// creation result for callers that need a row or an event after commit,
+	// independent of a later joined read.
+	snapshot *models.Item
 }
 
 func prepareItemCreation(ctx context.Context, db database.Database, params ItemCreationParams) (*itemCreation, error) {
@@ -111,6 +115,17 @@ func (c *itemCreation) validateAssignments() error {
 
 func (c *itemCreation) assigneeCanAct() (bool, error) {
 	params := c.params
+	// Historical attribution to a disabled account grants no access. Active
+	// assignees still pass the usual workspace check.
+	if params.AllowInactiveImportAssignee && itemevents.IsImportOrigin(params.EventMetadata.ActorKind, params.EventMetadata.SourceKind) {
+		user, err := repository.NewUserRepository(c.db).GetByID(*params.AssigneeID)
+		if err != nil {
+			return false, err
+		}
+		if !user.IsActive {
+			return true, nil
+		}
+	}
 	if params.PermService != nil {
 		return NewWorkspaceUserResolver(c.db, params.PermService).CanActInWorkspace(*params.AssigneeID, params.WorkspaceID)
 	}
@@ -268,6 +283,11 @@ func (c *itemCreation) insert() (int, error) {
 		if err := c.recordCreation(tx, itemID, itemNumber); err != nil {
 			return 0, err
 		}
+		if c.params.AfterRecorded != nil {
+			if err := c.params.AfterRecorded(c.ctx, tx, itemID); err != nil {
+				return 0, err
+			}
+		}
 		return itemID, nil
 	})
 }
@@ -351,6 +371,7 @@ func (c *itemCreation) recordCreation(tx database.Tx, itemID, itemNumber int) er
 	if err != nil {
 		return err
 	}
+	c.snapshot = item
 	metadata := itemCreateEventMetadata(c.params, c.createdAt)
 	c.eventMetadata = metadata
 	creatorUserID := 0
@@ -378,11 +399,12 @@ func (c *itemCreation) eventItem(itemID, itemNumber int) (*models.Item, error) {
 	}
 	p := c.params
 	return &models.Item{
-		ID: itemID, WorkspaceID: p.WorkspaceID, WorkspaceItemNumber: itemNumber,
+		ID: itemID, WorkspaceID: p.WorkspaceID, WorkspaceKey: p.WorkspaceKey, WorkspaceItemNumber: itemNumber,
 		ItemTypeID: p.ItemTypeID, Title: p.Title, Description: p.Description,
 		StatusID: c.statusID, PriorityID: c.priorityID, IsTask: p.IsTask,
 		AssigneeID: p.AssigneeID, TeamID: p.TeamID, ReporterID: p.ReporterID, CreatorID: p.CreatorID,
 		CreatorPortalCustomerID: p.CreatorPortalCustomerID, ChannelID: p.ChannelID,
+		ContactEmail: p.ContactEmail, ContactName: p.ContactName,
 		RequestTypeID: p.RequestTypeID, IntakeID: p.IntakeID, PortalOrgShared: p.PortalOrgShared,
 		ParentID: p.ParentID, IterationID: p.IterationID,
 		ProjectID: p.ProjectID, InheritProject: p.InheritProject, TimeProjectID: p.TimeProjectID,

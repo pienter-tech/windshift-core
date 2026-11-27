@@ -12,6 +12,7 @@ import (
 
 	"windshift/internal/database"
 	"windshift/internal/repository"
+	"windshift/internal/utils"
 )
 
 const (
@@ -75,10 +76,18 @@ type PortalSessionManager struct {
 // so that sessions survive process restarts with the same secret.
 // ipBinding is the resolved SESSION_IP_BINDING mode; portal sessions share the
 // setting with internal user sessions because they enforce the same binding.
+// It uses the legacy proxy trust policy; NewPortalSessionManagerWithTrustPolicy
+// takes an explicit one.
 // last review: ser, 210426, NOTE: Found hardcoded env var in caller
 func NewPortalSessionManager(db database.Database, useSecureCookies, useProxy bool, additionalProxies []string, cookieSecret, ipBinding string) *PortalSessionManager {
+	return NewPortalSessionManagerWithTrustPolicy(db, useSecureCookies, utils.NewTrustPolicy(useProxy, false, additionalProxies, nil), cookieSecret, ipBinding)
+}
+
+// NewPortalSessionManagerWithTrustPolicy creates a portal session manager bound
+// to an explicit proxy trust policy.
+func NewPortalSessionManagerWithTrustPolicy(db database.Database, useSecureCookies bool, trust utils.TrustPolicy, cookieSecret, ipBinding string) *PortalSessionManager {
 	return &PortalSessionManager{
-		cookieManager: newCookieManager(useSecureCookies, useProxy, additionalProxies, cookieSecret,
+		cookieManager: newCookieManagerWithPolicy(useSecureCookies, trust, cookieSecret,
 			"windshift-portal-cookie-hash", "windshift-portal-cookie-block"),
 		db:        db,
 		ipBinding: ipBinding,
@@ -129,7 +138,7 @@ func (sm *PortalSessionManager) CreatePortalSession(portalCustomerID, channelID 
 		RETURNING id
 	`
 	var sessionID int64
-	err = sm.db.QueryRow(query, portalCustomerID, hashSessionToken(token), channelID, expiresAt, ipAddress, userAgent, time.Now()).Scan(&sessionID)
+	err = sm.db.QueryRowWrite(query, portalCustomerID, hashSessionToken(token), channelID, expiresAt, ipAddress, userAgent, time.Now()).Scan(&sessionID)
 	if err != nil {
 		slog.Error("portal session db insert failed", slog.String("component", "portal_auth"), slog.Any("error", err))
 		return nil, fmt.Errorf("failed to create portal session: %w", err)
