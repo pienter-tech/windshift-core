@@ -31,7 +31,9 @@ describe('DataTable row action button', () => {
     });
 
     for (const item of data) {
-      expect(screen.getByTestId(`row-actions-${item.id}`)).toHaveAccessibleName('components.dataTable.rowActions');
+      expect(screen.getByTestId(`row-actions-${item.id}`)).toHaveAccessibleName(
+        'components.dataTable.rowActions'
+      );
     }
   });
 
